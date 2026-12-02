@@ -1,0 +1,11 @@
+{
+  "Added %n songs": { "one": "Added %n song", "other": "Added %n songs" },
+  "%n already there": { "one": "%n already there", "other": "%n already there" },
+  "%n couldn't be added": { "one": "%n couldn't be added", "other": "%n couldn't be added" },
+  "Removed %n songs from the iPod": { "one": "Removed %n song from the iPod", "other": "Removed %n songs from the iPod" },
+  "Added %n songs to “%1”": { "one": "Added %n song to “%1”", "other": "Added %n songs to “%1”" },
+  "%n songs": { "one": "%n song", "other": "%n songs" },
+  "%n albums": { "one": "%n album", "other": "%n albums" },
+  "Delete %n songs from the iPod?": { "one": "Delete %n song from the iPod?", "other": "Delete %n songs from the iPod?" },
+  "New playlist from %n songs": { "one": "New playlist from %n song", "other": "New playlist from %n songs" }
+}

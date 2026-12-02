@@ -1,0 +1,38 @@
+<RCC>
+    <qresource prefix="/">
+        <file>AlbumCover.qml</file>
+        <file>AlbumGrid.qml</file>
+        <file>ArcText.qml</file>
+        <file>CapacityStrip.qml</file>
+        <file>ClickWheel.qml</file>
+        <file>ConfirmDialog.qml</file>
+        <file>ContentHeader.qml</file>
+        <file>DialogButton.qml</file>
+        <file>DialogPanel.qml</file>
+        <file>DragGhost.qml</file>
+        <file>DropOverlay.qml</file>
+        <file>EmptyState.qml</file>
+        <file>HelpOverlay.qml</file>
+        <file>Hero.qml</file>
+        <file>IconButton.qml</file>
+        <file>Main.qml</file>
+        <file>NavRow.qml</file>
+        <file>PillButton.qml</file>
+        <file>PlaylistMenu.qml</file>
+        <file>SectionLabel.qml</file>
+        <file>Sidebar.qml</file>
+        <file>SongMenu.qml</file>
+        <file>SongRow.qml</file>
+        <file>SongSearch.qml</file>
+        <file>SongTable.qml</file>
+        <file>StatusCard.qml</file>
+        <file>Style.qml</file>
+        <file>ThemedMenu.qml</file>
+        <file>ThemedMenuItem.qml</file>
+        <file>ThinScrollBar.qml</file>
+        <file>Toast.qml</file>
+        <file>ViewEmpty.qml</file>
+        <file>qmldir</file>
+        <file>i18n/en.json</file>
+    </qresource>
+</RCC>

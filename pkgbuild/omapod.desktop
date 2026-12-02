@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=omapod
+Comment=Put music on your iPod and make playlists
+Exec=omapod %F
+Icon=omapod
+Terminal=false
+Categories=AudioVideo;Audio;Utility;
+MimeType=audio/mpeg;audio/mp4;audio/x-m4a;audio/flac;audio/ogg;audio/x-wav;audio/aac;
+Keywords=iPod;music;playlist;sync;
+StartupWMClass=omapod

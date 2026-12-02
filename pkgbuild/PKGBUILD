@@ -1,0 +1,23 @@
+pkgname=omapod
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Put music on a classic iPod and make playlists, the Omarchy way'
+arch=('x86_64' 'aarch64')
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'qt6-wayland' 'xdg-desktop-portal' 'libgpod' 'gdk-pixbuf2' 'glib2' 'ffmpeg' 'udisks2')
+makedepends=('gcc' 'make' 'pkgconf')
+source=()
+sha256sums=()
+
+build() {
+  cd "$startdir/.."
+  ./bin/build
+}
+
+package() {
+  cd "$startdir/.."
+  install -Dm755 build/omapod "$pkgdir/usr/bin/omapod"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$startdir/omapod.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/omapod.svg"
+  install -Dm644 "$startdir/omapod.desktop" "$pkgdir/usr/share/applications/omapod.desktop"
+}

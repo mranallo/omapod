@@ -27,6 +27,7 @@ ApplicationWindow {
     readonly property bool typing: activeFocusItem !== null && activeFocusItem.cursorPosition !== undefined
     readonly property bool keysFree: ready && !overlayOpen && !typing
     property bool quitting: false
+    property string shownView: ""
 
     function focusList() { if (backend.view === "albums") albums.forceActiveFocus(); else songTable.forceActiveFocus() }
 
@@ -77,7 +78,16 @@ ApplicationWindow {
                 Qt.callLater(window.focusList)
             }
         }
-        function onViewChanged() { Qt.callLater(window.focusList) }
+        // Focus follows going to another view, not a refresh of this one:
+        // every keystroke in the search refreshes the view, and taking the
+        // focus then would turn the rest of the query into shortcuts.
+        function onViewChanged() {
+            var shown = backend.view + "/" + backend.viewId
+            if (shown === window.shownView)
+                return
+            window.shownView = shown
+            Qt.callLater(window.focusList)
+        }
     }
 
     Item {

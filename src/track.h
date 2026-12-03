@@ -109,6 +109,13 @@ inline QString songKey(const Track &t)
            + QStringLiteral("%1%2").arg(t.discNumber, 3, 10, QChar('0')).arg(t.trackNumber, 4, 10, QChar('0'))
            + folded(t.sortTitle.isEmpty() ? t.title : t.sortTitle);
 }
+
+// The order within one album: disc, then track, whoever the artist.
+inline QString albumKey(const Track &t)
+{
+    return QStringLiteral("%1%2").arg(qMax(1, t.discNumber), 3, 10, QChar('0')).arg(t.trackNumber, 4, 10, QChar('0'))
+           + folded(t.sortTitle.isEmpty() ? t.title : t.sortTitle);
+}
 }
 
 Q_DECLARE_METATYPE(Track)

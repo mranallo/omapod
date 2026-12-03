@@ -59,6 +59,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString viewArtist READ viewArtist NOTIFY viewChanged)
     Q_PROPERTY(QString viewArt READ viewArt NOTIFY viewChanged)
     Q_PROPERTY(int viewYear READ viewYear NOTIFY viewChanged)
+    Q_PROPERTY(bool viewSeveralArtists READ viewSeveralArtists NOTIFY viewChanged)
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY queryChanged)
     Q_PROPERTY(bool adding READ adding NOTIFY progressChanged)
     Q_PROPERTY(int addDone READ addDone NOTIFY progressChanged)
@@ -113,6 +114,7 @@ public:
     QString viewArtist() const;
     QString viewArt() const;
     int viewYear() const;
+    bool viewSeveralArtists() const;
     QString query() const { return m_query; }
     void setQuery(const QString &query);
     bool adding() const { return m_current && m_current->adding(); }

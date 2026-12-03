@@ -193,6 +193,19 @@ private:
     int m_cursor = -1;
 };
 
+// Which album each song is in. Songs marked as part of a compilation go
+// together under the album's name, as iTunes has them; songs with an album
+// artist go with the rest of that artist's album. Songs with neither join the
+// album of that name their track numbers fit into, as the songs of a
+// soundtrack never marked as one do; otherwise each artist's songs are an
+// album of their own.
+struct AlbumGroups {
+    QHash<quint64, QString> keys;    // a song's dbid → its album's key
+    QHash<QString, QString> artists; // an album's key → the artist it's shown under
+    QString keyOf(const Track &t) const { return keys.value(t.dbid); }
+};
+AlbumGroups groupAlbums(const QHash<quint64, Track> &tracks);
+
 struct Album {
     QString key;
     QString title;
@@ -201,6 +214,7 @@ struct Album {
     int count = 0;
     qint64 lengthMs = 0;
     quint64 art = 0;
+    bool severalArtists = false;  // its songs aren't all by one artist
 };
 
 class AlbumModel : public KeyedListModel<QString> {

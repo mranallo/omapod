@@ -1,5 +1,8 @@
 #include "models.h"
 
+#include <QCoreApplication>
+#include <QMap>
+
 // ---- songs
 
 SongModel::SongModel(const QHash<quint64, Track> *store, QObject *parent)
@@ -424,4 +427,159 @@ void IpodModel::setIpods(const QVector<IpodRow> &rows)
     touchAll();
     if (before != m_keys.size())
         emit countChanged();
+}
+
+// ---- albums
+
+namespace {
+
+// The songs of one album name that are taken to be one album.
+struct AlbumGroup {
+    QString key;
+    QVector<const Track *> members;
+    QSet<quint32> places;  // disc and track number of each numbered song
+    QSet<int> years;
+    QSet<int> trackCounts;
+    bool compilation = false;
+
+    void add(const Track &t)
+    {
+        members.append(&t);
+        if (t.trackNumber > 0)
+            places.insert(quint32(qMax(1, t.discNumber)) << 16 | quint32(t.trackNumber & 0xffff));
+        if (t.year > 0)
+            years.insert(t.year);
+        if (t.trackCount > 0)
+            trackCounts.insert(t.trackCount);
+        compilation = compilation || t.compilation;
+    }
+    void absorb(const AlbumGroup &other)
+    {
+        members += other.members;
+        places.unite(other.places);
+        years.unite(other.years);
+        trackCounts.unite(other.trackCounts);
+        compilation = compilation || other.compilation;
+    }
+};
+
+// Whether an artist's songs could be part of an album: both are numbered, no
+// two songs take the same place on it, and their years and track counts
+// agree where they have them.
+bool fitTogether(const AlbumGroup &a, const AlbumGroup &b)
+{
+    if (a.places.isEmpty() || b.places.isEmpty())
+        return false;
+    if (a.places.intersects(b.places))
+        return false;
+    if (!a.years.isEmpty() && !b.years.isEmpty() && !a.years.intersects(b.years))
+        return false;
+    if (!a.trackCounts.isEmpty() && !b.trackCounts.isEmpty() && !a.trackCounts.intersects(b.trackCounts))
+        return false;
+    return true;
+}
+
+// The artist an album is shown under: its one artist; for a compilation of
+// several, Various Artists; otherwise the album artist its songs agree on, or
+// the artist who sings most of it.
+QString shownArtist(const AlbumGroup &group)
+{
+    QMap<QString, QString> owners;
+    QHash<QString, int> sung;
+    QSet<QString> albumArtists;
+    for (const Track *t : group.members) {
+        const QString owner = Order::folded(t->albumOwner());
+        if (!owners.contains(owner))
+            owners.insert(owner, t->albumOwner());
+        ++sung[owner];
+        if (!t->albumArtist.isEmpty())
+            albumArtists.insert(t->albumArtist);
+    }
+    if (owners.size() == 1)
+        return owners.begin().value();
+    if (!group.compilation) {
+        if (albumArtists.size() == 1)
+            return *albumArtists.begin();
+        for (auto it = sung.cbegin(); it != sung.cend(); ++it)
+            if (it.value() * 2 > group.members.size())
+                return owners.value(it.key());
+    }
+    return QCoreApplication::translate("Backend", "Various Artists");
+}
+
+} // namespace
+
+AlbumGroups groupAlbums(const QHash<quint64, Track> &tracks)
+{
+    const QChar sep(0x1f);
+    AlbumGroups out;
+    // In the order they were added, so the outcome never depends on the hash's.
+    QVector<const Track *> music;
+    for (const Track &t : tracks)
+        if (t.isMusic())
+            music.append(&t);
+    std::sort(music.begin(), music.end(), [](const Track *a, const Track *b) { return a->dbid < b->dbid; });
+    QMap<QString, QVector<const Track *>> byName;
+    for (const Track *song : music) {
+        const Track &t = *song;
+        const QString name = Order::folded(t.album);
+        if (name.isEmpty()) {
+            // Nothing ties songs with no album name together but their artist.
+            const QString key = Order::folded(t.albumOwner()) + sep;
+            out.keys.insert(t.dbid, key);
+            if (!out.artists.contains(key))
+                out.artists.insert(key, t.albumOwner());
+            continue;
+        }
+        byName[name].append(&t);
+    }
+
+    for (auto it = byName.cbegin(); it != byName.cend(); ++it) {
+        const QString &name = it.key();
+        // The compilation, albums named by their album artist, and each other
+        // artist's songs.
+        AlbumGroup compilation;
+        QMap<QString, AlbumGroup> named, loose;
+        for (const Track *t : it.value()) {
+            if (t->compilation)
+                compilation.add(*t);
+            else
+                (t->albumArtist.isEmpty() ? loose : named)[Order::folded(t->albumOwner())].add(*t);
+        }
+        QVector<AlbumGroup> groups;
+        groups.reserve(1 + named.size() + loose.size());
+        if (!compilation.members.isEmpty()) {
+            compilation.key = QString(QChar(0x1e)) + sep + name;
+            groups.append(compilation);
+        }
+        for (auto n = named.begin(); n != named.end(); ++n) {
+            n->key = n.key() + sep + name;
+            groups.append(*n);
+        }
+        // The biggest first, so the others join it rather than it them. Each
+        // goes with the biggest album it fits, or stands as one of its own.
+        QVector<AlbumGroup> rest;
+        for (auto l = loose.begin(); l != loose.end(); ++l) {
+            l->key = l.key() + sep + name;
+            rest.append(*l);
+        }
+        std::stable_sort(rest.begin(), rest.end(),
+                         [](const AlbumGroup &a, const AlbumGroup &b) { return a.members.size() > b.members.size(); });
+        for (const AlbumGroup &group : rest) {
+            int home = -1;
+            for (int g = 0; g < groups.size(); ++g)
+                if (fitTogether(groups[g], group) && (home < 0 || groups[g].members.size() > groups[home].members.size()))
+                    home = g;
+            if (home >= 0)
+                groups[home].absorb(group);
+            else
+                groups.append(group);
+        }
+        for (const AlbumGroup &group : groups) {
+            for (const Track *t : group.members)
+                out.keys.insert(t->dbid, group.key);
+            out.artists.insert(group.key, shownArtist(group));
+        }
+    }
+    return out;
 }

@@ -23,11 +23,6 @@ double estimateOnIpod(const QString &path)
     const QString ext = info.suffix().toLower();
     return static_cast<double>(info.size()) * (lossless.contains(ext) ? 0.25 : 1.0);
 }
-
-QString albumKeyOf(const Track &track)
-{
-    return Order::folded(track.albumOwner()) + QChar(0x1f) + Order::folded(track.album);
-}
 }
 
 QString Backend::Ipod::name() const
@@ -305,8 +300,7 @@ void Backend::setCurrent(Ipod *ipod)
         m_view = QStringLiteral("songs");
         m_viewId.clear();
     }
-    if (m_view == "album" && std::none_of(currentTracks().begin(), currentTracks().end(),
-                                          [this](const Track &t) { return albumKeyOf(t) == m_viewId; })) {
+    if (m_view == "album" && !groupAlbums(currentTracks()).artists.contains(m_viewId)) {
         m_view = QStringLiteral("albums");
         m_viewId.clear();
     }
@@ -863,8 +857,7 @@ void Backend::removeFromIpod(const QStringList &ids)
                               Qt::QueuedConnection);
     m_push.start();
     emit toast(tr("Removed %n songs from the iPod", "", dbids.size()));
-    if (m_view == "album" && std::none_of(ipod->tracks.begin(), ipod->tracks.end(),
-                                          [this](const Track &t) { return albumKeyOf(t) == m_viewId; }))
+    if (m_view == "album" && !groupAlbums(ipod->tracks).artists.contains(m_viewId))
         showView("albums");
     scheduleRefresh();
     emit saveStateChanged();
@@ -1178,6 +1171,11 @@ int Backend::viewYear() const
     return m_view == "album" ? m_albums.album(m_viewId).year : 0;
 }
 
+bool Backend::viewSeveralArtists() const
+{
+    return m_view == "album" && m_albums.album(m_viewId).severalArtists;
+}
+
 void Backend::indexTrack(Ipod *ipod, const Track &t)
 {
     ipod->searchText.insert(t.dbid, Order::folded(QStringList{t.title, t.artist, t.album, t.albumArtist, t.genre,
@@ -1224,6 +1222,9 @@ QVector<quint64> Backend::viewRows() const
     if (m_view == "albums")
         return rows;
 
+    // An album's songs go in its own order; everything else by artist.
+    const bool album = m_view == "album";
+    const AlbumGroups groups = album ? groupAlbums(tracks) : AlbumGroups();
     QVector<std::pair<QString, quint64>> keyed;
     for (const Track &t : tracks) {
         bool wanted = false;
@@ -1235,10 +1236,10 @@ QVector<quint64> Backend::viewRows() const
             wanted = t.isPodcast();
         else if (m_view == "videos")
             wanted = t.isVideo();
-        else if (m_view == "album")
-            wanted = t.isMusic() && albumKeyOf(t) == m_viewId;
+        else if (album)
+            wanted = t.isMusic() && groups.keyOf(t) == m_viewId;
         if (wanted && matches(t))
-            keyed.append({Order::songKey(t), t.dbid});
+            keyed.append({album ? Order::albumKey(t) : Order::songKey(t), t.dbid});
     }
     std::sort(keyed.begin(), keyed.end());
     rows.reserve(keyed.size());
@@ -1249,10 +1250,11 @@ QVector<quint64> Backend::viewRows() const
 
 QStringList Backend::albumSongIds(const QString &key) const
 {
+    const AlbumGroups groups = groupAlbums(currentTracks());
     QVector<std::pair<QString, quint64>> keyed;
     for (const Track &t : currentTracks()) {
-        if (t.isMusic() && albumKeyOf(t) == key)
-            keyed.append({Order::songKey(t), t.dbid});
+        if (t.isMusic() && groups.keyOf(t) == key)
+            keyed.append({Order::albumKey(t), t.dbid});
     }
     std::sort(keyed.begin(), keyed.end());
     QStringList ids;
@@ -1267,23 +1269,32 @@ QVector<Album> Backend::albumList() const
     QHash<QString, Album> albums;
     QHash<QString, QString> sortKeys;
     QHash<QString, std::pair<QString, quint64>> firstArt;
+    QHash<QString, QString> firstArtist;
     QSet<QString> matching;
+    const AlbumGroups groups = groupAlbums(currentTracks());
     for (const Track &t : currentTracks()) {
         if (!t.isMusic())
             continue;
-        const QString key = albumKeyOf(t);
+        const QString key = groups.keyOf(t);
         Album &album = albums[key];
         if (album.key.isEmpty()) {
             album.key = key;
             album.title = t.album;
-            album.artist = t.albumOwner();
-            sortKeys.insert(key, Order::artistKey(t.sortAlbumArtist.isEmpty() ? t.albumOwner() : t.sortAlbumArtist));
+            album.artist = groups.artists.value(key);
+            // Under its album artist's sort name when it's that artist's.
+            const bool own = Order::folded(album.artist) == Order::folded(t.albumOwner());
+            sortKeys.insert(key, Order::artistKey(own && !t.sortAlbumArtist.isEmpty() ? t.sortAlbumArtist : album.artist));
         }
+        const QString artist = Order::folded(t.artist);
+        if (!firstArtist.contains(key))
+            firstArtist.insert(key, artist);
+        else if (firstArtist.value(key) != artist)
+            album.severalArtists = true;
         album.year = qMax(album.year, t.year);
         album.count += 1;
         album.lengthMs += t.lengthMs;
         if (t.hasArtwork) {
-            const QString order = Order::songKey(t);
+            const QString order = Order::albumKey(t);
             auto it = firstArt.find(key);
             if (it == firstArt.end() || order < it->first)
                 firstArt.insert(key, {order, t.dbid});
@@ -1316,15 +1327,12 @@ void Backend::refreshNow()
     for (int i = 0; i < 4; ++i)
         m_counts[i] = m_bytes[i] = 0;
     // Counted whatever the search, so the sidebar says what's on the iPod.
-    QSet<QString> albumKeys;
     for (const Track &t : currentTracks()) {
         const int kind = t.isAudiobook() ? 1 : t.isPodcast() ? 2 : t.isVideo() ? 3 : 0;
         ++m_counts[kind];
         m_bytes[kind] += t.size;
-        if (t.isMusic())
-            albumKeys.insert(albumKeyOf(t));
     }
-    m_albumCount = albumKeys.size();
+    m_albumCount = groupAlbums(currentTracks()).artists.size();
     m_songs.setRows(viewRows());
     m_songs.refresh();
     m_albums.setAlbums(albumList());

@@ -11,6 +11,8 @@ FocusScope {
     readonly property bool playlistView: backend.view === "playlist"
     readonly property bool albumView: backend.view === "album"
     readonly property bool numbered: playlistView || albumView
+    // An album of one artist needs no artist column; a compilation does.
+    readonly property bool albumArtists: albumView && backend.viewSeveralArtists
     readonly property bool canReorder: playlistView && backend.query === ""
     readonly property int cursorRow: backend.songs.cursor
     property int dropRow: -1
@@ -23,9 +25,13 @@ FocusScope {
         var w = list.width - 8 - 12
         var lead = numbered ? 26 : 24
         var time = 64
-        var gaps = 12 * (albumView ? 2 : 4)
+        var gaps = 12 * (!albumView ? 4 : albumArtists ? 3 : 2)
         var rest = Math.max(100, w - lead - time - gaps)
-        if (albumView) return { lead: lead, title: rest, artist: 0, album: 0, time: time }
+        if (albumView && !albumArtists) return { lead: lead, title: rest, artist: 0, album: 0, time: time }
+        if (albumView) {
+            var named = Math.round(rest * 0.6)
+            return { lead: lead, title: named, artist: rest - named, album: 0, time: time }
+        }
         var title = Math.round(rest * 0.42)
         var artist = Math.round(rest * 0.28)
         return { lead: lead, title: title, artist: artist, album: rest - title - artist, time: time }

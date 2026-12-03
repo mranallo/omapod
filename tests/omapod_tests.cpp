@@ -487,6 +487,95 @@ private slots:
         QVERIFY(QFileInfo(shuffle.filePath("iPod_Control/iTunes/iTunesSD")).size() == 18 + 2 * 558);
     }
 
+    // ---- albums
+
+    void albumsGatherCompilationsAndSoundtracks()
+    {
+        QHash<quint64, Track> store;
+        quint64 next = 1;
+        auto add = [&](const QString &album, const QString &artist, int number, int year = 0, bool compilation = false,
+                       const QString &albumArtist = {}) {
+            Track t = track(next++);
+            t.album = album;
+            t.artist = artist;
+            t.albumArtist = albumArtist;
+            t.trackNumber = number;
+            t.year = year;
+            t.compilation = compilation;
+            t.title = QStringLiteral("Song %1").arg(t.dbid);
+            store.insert(t.dbid, t);
+            return t.dbid;
+        };
+        // Marked as a compilation, one artist a song.
+        const quint64 box1 = add("The 80's Pop Culture Box", "Devo", 1, 2002, true);
+        const quint64 box2 = add("The 80's Pop Culture Box", "Queen", 2, 2002, true);
+        add("The 80's Pop Culture Box", "Blondie", 3, 2002, true);
+        // Marked, with one song carrying an album artist of its own.
+        const quint64 mile1 = add("8 Mile", "Eminem", 1, 2002, true, "Eminem");
+        const quint64 mile2 = add("8 Mile", "50 Cent", 2, 2002, true);
+        // A soundtrack never marked as one: its numbers fit together.
+        const quint64 lost1 = add("Lost in Translation", "Kevin Shields", 2, 2003);
+        add("Lost in Translation", "Kevin Shields", 6, 2003);
+        const quint64 lost2 = add("Lost in Translation", "Air", 12, 2003);
+        const quint64 lost3 = add("Lost in Translation", "Phoenix", 7);
+        // An album artist, and songs without one that fill its gaps.
+        const quint64 great1 = add("Great Expectations", "Original Soundtrack", 1, 1998, false, "Original Soundtrack");
+        const quint64 great2 = add("Great Expectations", "Chris Cornell", 4);
+        // Three artists' own Greatest Hits, one wrongly marked as a compilation:
+        // their numbers clash, so they stay apart.
+        const quint64 journey = add("Greatest Hits", "Journey", 1, 0, true);
+        add("Greatest Hits", "Journey", 2, 0, true);
+        const quint64 petty = add("Greatest Hits", "Tom Petty", 1);
+        add("Greatest Hits", "Tom Petty", 2);
+        const quint64 guns = add("Greatest Hits", "Guns N' Roses", 2, 1987);
+        // Unnumbered songs of two artists with one album name: nothing says
+        // they're one album.
+        const quint64 single1 = add("Hits", "Artist One", 0);
+        const quint64 single2 = add("Hits", "Artist Two", 0);
+        // A compilation with two songs numbered alike still goes together, and
+        // so do the songs that would fit either part.
+        const quint64 gump1 = add("Forrest Gump", "Elvis Presley", 1, 0, true);
+        const quint64 gump2 = add("Forrest Gump", "The Doors", 1, 0, true);
+        const quint64 gump3 = add("Forrest Gump", "The Four Tops", 8, 0, true);
+        // Mostly one artist's: shown under them.
+        const quint64 rings1 = add("The Two Towers", "Howard Shore", 1, 2002);
+        add("The Two Towers", "Howard Shore", 2, 2002);
+        const quint64 rings2 = add("The Two Towers", "Elizabeth Fraser", 3, 2002);
+        // No album name: each artist's own.
+        const quint64 none1 = add("", "Taylor Swift", 1);
+        const quint64 none2 = add("", "Rilo Kiley", 3);
+
+        const AlbumGroups groups = groupAlbums(store);
+        auto key = [&](quint64 dbid) { return groups.keyOf(store[dbid]); };
+        auto shown = [&](quint64 dbid) { return groups.artists.value(key(dbid)); };
+
+        QCOMPARE(key(box1), key(box2));
+        QCOMPARE(shown(box1), QString("Various Artists"));
+        QCOMPARE(key(mile1), key(mile2));
+        QCOMPARE(shown(mile1), QString("Various Artists"));
+        QCOMPARE(key(lost1), key(lost2));
+        QCOMPARE(key(lost1), key(lost3));
+        QCOMPARE(shown(lost1), QString("Various Artists"));
+        QCOMPARE(key(great1), key(great2));
+        QCOMPARE(shown(great1), QString("Original Soundtrack"));
+        QCOMPARE(shown(journey), QString("Journey"));
+        QVERIFY(key(journey) != key(petty));
+        QVERIFY(key(journey) != key(guns));
+        QVERIFY(key(petty) != key(guns));
+        QCOMPARE(shown(petty), QString("Tom Petty"));
+        QVERIFY(key(single1) != key(single2));
+        QVERIFY(key(none1) != key(none2));
+        QCOMPARE(key(gump1), key(gump2));
+        QCOMPARE(key(gump1), key(gump3));
+        QCOMPARE(key(rings1), key(rings2));
+        QCOMPARE(shown(rings1), QString("Howard Shore"));
+        QCOMPARE(groups.artists.size(), 13);
+
+        // Within an album, songs go by disc and track whoever sings them.
+        QVERIFY(Order::albumKey(store[lost1]) < Order::albumKey(store[lost3]));
+        QVERIFY(Order::albumKey(store[lost3]) < Order::albumKey(store[lost2]));
+    }
+
     // ---- the list model's diffing
 
     void keyedModelMovesRatherThanResets()

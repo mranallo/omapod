@@ -76,7 +76,40 @@ struct DeviceInfo {
     QString serial;
     double capacityGb = 0;
     bool artwork = false;
+    // An iPod shuffle: no screen, and it plays what its iTunesSD lists.
+    bool shuffle = false;
+    // The first two shuffles play every song in one list: no playlists, and
+    // no Apple Lossless or AIFF.
+    bool playlists = true;
+    bool lossless = true;
 };
+
+// The order songs are listed in, and the order an iPod shuffle plays them
+// when it isn't shuffling: by artist ("The Beatles" under B), album, disc and
+// track.
+namespace Order {
+inline QString folded(const QString &text)
+{
+    return text.trimmed().toCaseFolded();
+}
+
+inline QString artistKey(const QString &artist)
+{
+    QString key = folded(artist);
+    if (key.startsWith(QLatin1String("the ")))
+        key = key.mid(4);
+    return key;
+}
+
+inline QString songKey(const Track &t)
+{
+    const QString artist = artistKey(t.sortArtist.isEmpty() ? t.albumOwner() : t.sortArtist);
+    const QString album = folded(t.sortAlbum.isEmpty() ? t.album : t.sortAlbum);
+    return artist + QChar(0x1f) + album + QChar(0x1f)
+           + QStringLiteral("%1%2").arg(t.discNumber, 3, 10, QChar('0')).arg(t.trackNumber, 4, 10, QChar('0'))
+           + folded(t.sortTitle.isEmpty() ? t.title : t.sortTitle);
+}
+}
 
 Q_DECLARE_METATYPE(Track)
 Q_DECLARE_METATYPE(Playlist)

@@ -129,6 +129,56 @@ QString DeviceWatcher::ipodId(const QString &mountpoint)
     return serial.isEmpty() ? QStringLiteral("ipod") : serial;
 }
 
+int DeviceWatcher::usbProduct(const QString &device, const QString &sysfs)
+{
+    // /dev/disk/by-id/… names are links to the real node.
+    const QString resolved = QFileInfo(device).canonicalFilePath();
+    const QString name = QFileInfo(resolved.isEmpty() ? device : resolved).fileName();
+    if (name.isEmpty())
+        return 0;
+    // The block device sits under the USB device it's on; walk up to it.
+    QDir dir(QFileInfo(sysfs + "/class/block/" + name).canonicalFilePath());
+    const QString root = QFileInfo(sysfs).canonicalFilePath();
+    while (!dir.path().isEmpty() && dir.path() != root && dir.path() != "/") {
+        QFile vendor(dir.filePath("idVendor")), product(dir.filePath("idProduct"));
+        if (vendor.open(QIODevice::ReadOnly) && product.open(QIODevice::ReadOnly)) {
+            if (vendor.readAll().trimmed() != "05ac")
+                return 0;
+            bool ok = false;
+            const int id = product.readAll().trimmed().toInt(&ok, 16);
+            return ok ? id : 0;
+        }
+        if (!dir.cdUp())
+            break;
+    }
+    return 0;
+}
+
+QVector<DeviceWatcher::BlockDevice> DeviceWatcher::parseBlockDevices(const QByteArray &json)
+{
+    const QJsonArray devices = QJsonDocument::fromJson(json).object().value("blockdevices").toArray();
+    QHash<QString, QString> diskModel;
+    for (const QJsonValue &value : devices) {
+        const QJsonObject device = value.toObject();
+        if (device.value("type").toString() == "disk")
+            diskModel.insert(device.value("path").toString().section('/', -1),
+                             device.value("vendor").toString().trimmed() + " " + device.value("model").toString());
+    }
+    QVector<BlockDevice> out;
+    for (const QJsonValue &value : devices) {
+        const QJsonObject device = value.toObject();
+        const QString type = device.value("type").toString();
+        const QString path = device.value("path").toString();
+        const QString disk = type == "part" ? device.value("pkname").toString() : type == "disk" ? path.section('/', -1) : QString();
+        if (disk.isEmpty() || !diskModel.value(disk).contains("iPod", Qt::CaseInsensitive))
+            continue;
+        if (!ipodFileSystems.contains(device.value("fstype").toString()))
+            continue;
+        out.append({path, device.value("label").toString(), device.value("mountpoint").isString()});
+    }
+    return out;
+}
+
 void DeviceWatcher::rescan()
 {
     QVector<IpodMount> found;
@@ -154,6 +204,8 @@ void DeviceWatcher::rescan()
     for (IpodMount &ipod : found) {
         ipod.id = ipodId(ipod.mountpoint);
         ipod.writable = ipod.writable && QFileInfo(ipod.mountpoint + "/iPod_Control/iTunes").isWritable();
+        if (ipod.device.startsWith("/dev/"))
+            ipod.usbProduct = usbProduct(ipod.device);
     }
     if (found != m_ipods) {
         m_ipods = found;
@@ -188,31 +240,14 @@ void DeviceWatcher::scanBlockDevices()
 
 void DeviceWatcher::blockDevicesScanned(const QByteArray &json)
 {
-    const QJsonArray devices = QJsonDocument::fromJson(json).object().value("blockdevices").toArray();
-    QHash<QString, QString> diskModel;
-    for (const QJsonValue &value : devices) {
-        const QJsonObject device = value.toObject();
-        if (device.value("type").toString() == "disk")
-            diskModel.insert(device.value("path").toString().section('/', -1),
-                             device.value("vendor").toString().trimmed() + " " + device.value("model").toString());
-    }
-
     QSet<QString> present;
     QString toMount, label;
-    for (const QJsonValue &value : devices) {
-        const QJsonObject device = value.toObject();
-        if (device.value("type").toString() != "part")
+    for (const BlockDevice &device : parseBlockDevices(json)) {
+        present.insert(device.path);
+        if (device.mounted || m_tried.contains(device.path) || !toMount.isEmpty())
             continue;
-        if (!diskModel.value(device.value("pkname").toString()).contains("iPod", Qt::CaseInsensitive))
-            continue;
-        if (!ipodFileSystems.contains(device.value("fstype").toString()))
-            continue;
-        const QString path = device.value("path").toString();
-        present.insert(path);
-        if (device.value("mountpoint").isString() || m_tried.contains(path) || !toMount.isEmpty())
-            continue;
-        toMount = path;
-        label = device.value("label").toString();
+        toMount = device.path;
+        label = device.label;
     }
     // Unplugged ones are forgotten, so plugging them in again mounts them.
     m_tried.intersect(present);
@@ -262,9 +297,10 @@ void DeviceWatcher::eject(const IpodMount &ipod)
         QProcess lsblk;
         lsblk.start("lsblk", {"-n", "-o", "PKNAME", ipod.device});
         lsblk.waitForFinished(2000);
-        const QString disk = QString::fromUtf8(lsblk.readAllStandardOutput()).trimmed();
-        if (!disk.isEmpty())
-            QProcess::startDetached("udisksctl", {"power-off", "--no-user-interaction", "-b", "/dev/" + disk});
+        // A shuffle's file system is the whole disk, which has no parent.
+        const QString parent = QString::fromUtf8(lsblk.readAllStandardOutput()).trimmed();
+        const QString disk = parent.isEmpty() ? ipod.device : "/dev/" + parent;
+        QProcess::startDetached("udisksctl", {"power-off", "--no-user-interaction", "-b", disk});
         emit ejected(ipod.mountpoint, QString());
         rescan();
     });

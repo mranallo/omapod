@@ -2,7 +2,8 @@
 
 # omapod
 
-Put music on a classic iPod and make playlists, the Omarchy way.
+Put music on a classic iPod (or a shuffle, or both at once) and make
+playlists, the Omarchy way.
 
 ![omapod: dragging four songs onto a playlist](assets/screenshot.png)
 
@@ -28,11 +29,29 @@ follow Hyprland's.
   of each session (the last ten, under `~/.local/share/omapod/backups`),
   changes are written as you go, and Eject writes the last of them before
   letting the iPod go.
+- **Handles several iPods at once.** With more than one plugged in, the
+  sidebar lists them all: click one (or press Ctrl+Tab) to show it, drop
+  files on one to add them to it, and drag songs onto another to copy them
+  there, tags and artwork included. Right-click songs for **Copy to** as
+  well. Each one has its own undo, and each ejects on its own.
 
-It works with the iPods libgpod can write: classic, mini, video, and nano up
-to the 5th generation (a 5th-generation nano must have been synced by iTunes
-once, for the signature its database needs). It shares its lock and backups
-with omapod-folio, so the two never write to the same iPod at once.
+It works with the iPods libgpod can write: classic, mini, video, shuffle, and
+nano up to the 5th generation (a 5th-generation nano must have been synced by
+iTunes once, for the signature its database needs). It shares its lock and
+backups with omapod-folio, so the two never write to the same iPod at once.
+
+### iPod shuffle
+
+A shuffle is found by its USB id, since it has no SysInfo to say what it is.
+The first time omapod saves to one, it writes a SysInfo with the model
+number, so other libgpod tools know it too. Every save rewrites `iTunesSD`,
+the list the shuffle actually plays, with the volume left alone and every
+song in the shuffle (libgpod gets those two wrong).
+
+The 1st and 2nd generation shuffles can't play ALAC or AIFF, so those become
+AAC on the way, and they have no playlists: the shuffle plays every song,
+in the order the Songs view lists them (by artist, album and track), so it
+plays albums through in order when shuffle is off.
 
 ## Keys
 
@@ -52,6 +71,7 @@ with omapod-folio, so the two never write to the same iPod at once.
 | Ctrl+A | Pick everything shown |
 | Esc | Clear the search, stop adding, or put away what's open |
 | E | Eject |
+| Ctrl+Tab, Ctrl+Shift+Tab | Show the next or previous iPod |
 | ? | Every shortcut |
 | Q | Quit (asks first while adding) |
 

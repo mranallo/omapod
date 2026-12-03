@@ -18,6 +18,14 @@
 #include "media.h"
 #include "track.h"
 
+// A song on one iPod on its way to another: its file there, what that iPod's
+// database says about it, and its artwork from there.
+struct CopySource {
+    QString file;
+    Track meta;
+    QByteArray artwork;
+};
+
 // A file on its way onto the iPod: probed, converted when it has to be, and
 // its artwork found. Done on the thread pool, several at a time.
 struct Prepared {
@@ -40,13 +48,16 @@ class Session : public QObject {
 
 public:
     Session(const QString &mountpoint, const QString &id, const QString &dataDirectory,
-            const QString &cacheDirectory, QObject *parent = nullptr);
+            const QString &cacheDirectory, int usbProduct = 0, QObject *parent = nullptr);
     ~Session() override;
 
     // Safe from any thread: stops adding as soon as it can.
     void requestCancel() { m_cancel = true; }
     // Runs on the session's thread (the art provider calls it there).
     QImage artwork(quint64 dbid);
+    // Runs on the session's thread: the songs' files and what's known about
+    // them, for copying them onto another iPod.
+    QVector<CopySource> copySources(const QList<quint64> &dbids);
 
     QString mountpoint() const { return m_mountpoint; }
 
@@ -55,11 +66,15 @@ public:
     static constexpr int WriteEveryTracks = 10;
     static constexpr int WriteEverySeconds = 20;
     static constexpr int BackupsKept = 10;
+    // Room left free for the database; a small iPod (a shuffle) keeps less.
     static constexpr qint64 SpareBytes = 32ll * 1024 * 1024;
+    static qint64 spareFor(qint64 capacity) { return qMin(SpareBytes, capacity / 64); }
 
 public slots:
     void open();
     void add(int job, const QStringList &paths);
+    // Songs from another iPod, added as they were there.
+    void addCopies(int job, const QVector<CopySource> &sources);
     void cancelAdds();
     void remove(const QList<quint64> &dbids);
     void setPlaylists(const QVector<Playlist> &playlists, int generation);
@@ -87,6 +102,11 @@ private:
     struct InFlight {
         std::shared_ptr<QFutureWatcher<Prepared>> watcher;
     };
+    struct Queued {
+        int job = 0;
+        QString path;
+        std::shared_ptr<const CopySource> copy;
+    };
 
     void fill();
     void commitReady();
@@ -97,7 +117,7 @@ private:
     void backupOnce();
     void reportSpace();
     QByteArray signature() const;
-    Prepared prepare(int job, const QString &path, int serial) const;
+    Prepared prepare(const Queued &queued, int serial) const;
     quint64 knownDuplicate(const Track &meta) const;
     void remember(const Track &track);
 
@@ -105,11 +125,14 @@ private:
     QString m_id;
     QString m_dataDirectory;
     QString m_workDirectory;
+    int m_usbProduct = 0;
     IpodDb m_db;
     bool m_open = false;
     bool m_artworkSupported = false;
+    bool m_lossless = true;
+    qint64 m_spare = SpareBytes;
 
-    QQueue<QPair<int, QString>> m_queue;
+    QQueue<Queued> m_queue;
     QList<InFlight> m_inflight;
     QThreadPool m_pool;
     std::atomic<bool> m_cancel{false};

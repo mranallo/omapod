@@ -79,6 +79,14 @@ public:
         }
     }
 
+    // Another list altogether (another iPod's): no animating from the old one.
+    void resetKeys(const QVector<Key> &next)
+    {
+        beginResetModel();
+        m_keys = next;
+        endResetModel();
+    }
+
     // Every row's data may have changed (a rename, a count).
     void touchAll()
     {
@@ -143,6 +151,8 @@ public:
     };
 
     explicit SongModel(const QHash<quint64, Track> *store, QObject *parent = nullptr);
+    // Points the list at another iPod's songs, emptied until it's given rows.
+    void setStore(const QHash<quint64, Track> *store, const QString &artPrefix);
 
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
@@ -177,6 +187,7 @@ private:
     void setSelection(const QSet<SongRowKey> &selected);
 
     const QHash<quint64, Track> *m_store;
+    QString m_artPrefix;
     QSet<SongRowKey> m_selected;
     int m_anchor = -1;
     int m_cursor = -1;
@@ -207,12 +218,16 @@ public:
 
     void setAlbums(const QVector<Album> &albums);
     Album album(const QString &key) const { return m_albums.value(key); }
+    // Another iPod's albums are on their way: the shelf starts again.
+    void clear(const QString &artPrefix);
+    QString artPrefix() const { return m_artPrefix; }
 
 signals:
     void countChanged();
 
 private:
     QHash<QString, Album> m_albums;
+    QString m_artPrefix;
 };
 
 class PlaylistModel : public KeyedListModel<quint64> {
@@ -223,6 +238,7 @@ public:
     enum Role { IdRole = Qt::UserRole + 1, NameRole, CountRole, LengthRole };
 
     PlaylistModel(const QVector<Playlist> *playlists, const QHash<quint64, Track> *store, QObject *parent = nullptr);
+    void setSource(const QVector<Playlist> *playlists, const QHash<quint64, Track> *store);
 
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
@@ -237,4 +253,64 @@ signals:
 private:
     const QVector<Playlist> *m_playlists;
     const QHash<quint64, Track> *m_store;
+};
+
+// One plugged-in iPod, as the list of them shows it.
+struct IpodRow {
+    QString mount;
+    QString name;
+    QString model;
+    QString state;  // opening, ready, failed, ejecting
+    QString problem;
+    bool current = false;
+    bool writable = true;
+    bool shuffle = false;
+    bool playlists = true;
+    int addDone = 0;
+    int addTotal = 0;
+    bool saving = false;
+    bool unsaved = false;
+    double capacity = 0;
+    double free = 0;
+};
+
+// Every iPod plugged in, in the order they came: the window shows one at a
+// time, and the others take songs dropped on them.
+class IpodModel : public KeyedListModel<QString> {
+    Q_OBJECT
+    Q_PROPERTY(int count READ count NOTIFY countChanged)
+
+public:
+    enum Role {
+        MountRole = Qt::UserRole + 1,
+        NameRole,
+        ModelRole,
+        StateRole,
+        ProblemRole,
+        CurrentRole,
+        WritableRole,
+        ShuffleRole,
+        PlaylistsRole,
+        AddDoneRole,
+        AddTotalRole,
+        SavingRole,
+        UnsavedRole,
+        CapacityRole,
+        FreeRole,
+    };
+
+    using KeyedListModel::KeyedListModel;
+
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+    int count() const { return m_keys.size(); }
+
+    void setIpods(const QVector<IpodRow> &rows);
+    Q_INVOKABLE int rowOf(const QString &mount) const { return m_keys.indexOf(mount); }
+
+signals:
+    void countChanged();
+
+private:
+    QHash<QString, IpodRow> m_rows;
 };

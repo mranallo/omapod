@@ -28,7 +28,9 @@ public:
     // and the agent commands use it; the app never formats a real iPod.
     static bool initialize(const QString &folder, const QString &modelNumber, const QString &name, QString *error);
 
-    bool open(const QString &mountpoint, QString *error);
+    // `usbProduct` is the iPod's USB product id, when it's plugged in: it
+    // tells a shuffle's generation, which its own files may not.
+    bool open(const QString &mountpoint, QString *error, int usbProduct = 0);
     void close();
     bool isOpen() const { return m_db != nullptr; }
     QString mountpoint() const { return m_mountpoint; }
@@ -42,6 +44,7 @@ public:
     // the podcasts list and smart playlists are the iPod's own and stay out.
     QVector<Playlist> playlists() const;
     bool hasTrack(quint64 dbid) const { return m_byId.contains(dbid); }
+    Track track(quint64 dbid) const;
 
     // Copies a file onto the iPod as a new track described by `meta`, with
     // its artwork when there is some. Returns the track with its new dbid,
@@ -67,8 +70,13 @@ private:
     Track describe(Itdb_Track *track) const;
     QString fileOf(Itdb_Track *track) const;
     void index();
+    void identify(int usbProduct);
+    bool isEarlyShuffle() const;
+    void orderForShuffle();
+    bool fixShuffleDb(QString *error);
 
     Itdb_iTunesDB *m_db = nullptr;
     QString m_mountpoint;
+    bool m_identified = false;  // Told what it is from its USB id; not saved yet.
     QHash<quint64, Itdb_Track *> m_byId;
 };

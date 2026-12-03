@@ -25,7 +25,7 @@ Item {
         default:
             if (backend.problem !== "") return backend.problem
             if (backend.mounting !== "") return qsTr("Asking the system for it.")
-            return qsTr("Classic, mini, nano and video iPods all work. It shows up here when it's connected.")
+            return qsTr("Classic, mini, nano, shuffle and video iPods all work. It shows up here when it's connected.")
         }
     }
     readonly property bool troubled: backend.state === "failed" || (backend.state === "waiting" && backend.problem !== "")
@@ -64,18 +64,21 @@ Item {
             lineHeight: 1.25
         }
         Item { width: 1; height: 10 }
-        // More than one iPod: pick which.
+        // More than one iPod, and this one can't be shown: show another.
         Row {
             anchors.horizontalCenter: parent.horizontalCenter
             spacing: 8
-            visible: backend.ipods.length > 1 && backend.state !== "opening"
+            visible: backend.ipods.count > 1
             Repeater {
                 model: backend.ipods
                 PillButton {
-                    required property var modelData
+                    required property string mount
+                    required property string name
+                    required property bool current
+                    visible: !current
                     glyph: Style.iconUsb
-                    text: modelData.label
-                    onClicked: backend.selectIpod(modelData.mount)
+                    text: name
+                    onClicked: backend.selectIpod(mount)
                 }
             }
         }

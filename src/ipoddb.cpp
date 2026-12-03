@@ -10,6 +10,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSet>
+#include <algorithm>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 namespace {
@@ -40,6 +42,19 @@ bool isUserPlaylist(Itdb_Playlist *playlist)
 {
     return !itdb_playlist_is_mpl(playlist) && !itdb_playlist_is_podcasts(playlist) && !playlist->is_spl;
 }
+
+Itdb_IpodGeneration generationOf(Itdb_iTunesDB *db)
+{
+    const Itdb_IpodInfo *info = db && db->device ? itdb_device_get_ipod_info(db->device) : nullptr;
+    return info ? info->ipod_generation : ITDB_IPOD_GENERATION_UNKNOWN;
+}
+
+// The iTunesSD of the first two shuffles: a header, then one fixed-size entry
+// per song, in the order they play.
+constexpr qint64 ShuffleHeader = 18;
+constexpr qint64 ShuffleEntry = 558;
+constexpr qint64 ShuffleVolume = 0x18;
+constexpr qint64 ShufflePlayFlag = 0x22b;
 }
 
 IpodDb::~IpodDb()
@@ -60,7 +75,7 @@ bool IpodDb::initialize(const QString &folder, const QString &modelNumber, const
     return true;
 }
 
-bool IpodDb::open(const QString &mountpoint, QString *error)
+bool IpodDb::open(const QString &mountpoint, QString *error, int usbProduct)
 {
     close();
     GError *gerror = nullptr;
@@ -71,8 +86,60 @@ bool IpodDb::open(const QString &mountpoint, QString *error)
         return false;
     }
     m_mountpoint = mountpoint;
+    identify(usbProduct);
     index();
     return true;
+}
+
+// A shuffle keeps no SysInfo to say what it is, and libgpod writes the
+// iTunesSD (the list a shuffle actually plays) only for an iPod it knows is a
+// shuffle. The USB product id says which generation it is; the model of that
+// generation nearest its size stands in. libgpod saves it in the shuffle's
+// SysInfo with the next write, as gtkpod does, so every program that uses
+// libgpod keeps its iTunesSD up to date from then on.
+void IpodDb::identify(int usbProduct)
+{
+    if (!m_db || !m_db->device || generationOf(m_db) != ITDB_IPOD_GENERATION_UNKNOWN)
+        return;
+    Itdb_IpodGeneration generation;
+    switch (usbProduct) {
+    case 0x1300:
+        generation = ITDB_IPOD_GENERATION_SHUFFLE_1;
+        break;
+    case 0x1301:
+        generation = ITDB_IPOD_GENERATION_SHUFFLE_2;
+        break;
+    case 0x1302:
+        generation = ITDB_IPOD_GENERATION_SHUFFLE_3;
+        break;
+    case 0x1303:
+        generation = ITDB_IPOD_GENERATION_SHUFFLE_4;
+        break;
+    default:
+        return;
+    }
+    double gigabytes = 0;
+    struct statvfs st;
+    if (statvfs(QFile::encodeName(m_mountpoint).constData(), &st) == 0)
+        gigabytes = static_cast<double>(st.f_blocks) * static_cast<double>(st.f_frsize) / 1e9;
+    const Itdb_IpodInfo *best = nullptr;
+    for (const Itdb_IpodInfo *info = itdb_info_get_ipod_info_table(); info->model_number; ++info) {
+        if (info->ipod_generation != generation)
+            continue;
+        if (!best || qAbs(info->capacity - gigabytes) < qAbs(best->capacity - gigabytes))
+            best = info;
+    }
+    // libgpod reads a model number after its leading letter: "MA546".
+    if (best) {
+        itdb_device_set_sysinfo(m_db->device, "ModelNumStr", (QByteArray("M") + best->model_number).constData());
+        m_identified = true;
+    }
+}
+
+bool IpodDb::isEarlyShuffle() const
+{
+    const Itdb_IpodGeneration generation = generationOf(m_db);
+    return generation == ITDB_IPOD_GENERATION_SHUFFLE_1 || generation == ITDB_IPOD_GENERATION_SHUFFLE_2;
 }
 
 void IpodDb::close()
@@ -82,6 +149,7 @@ void IpodDb::close()
     m_db = nullptr;
     m_byId.clear();
     m_mountpoint.clear();
+    m_identified = false;
 }
 
 void IpodDb::index()
@@ -115,6 +183,20 @@ DeviceInfo IpodDb::device() const
         info.serial = fromGlib(serial);
         g_free(serial);
         info.artwork = itdb_device_supports_artwork(m_db->device);
+    }
+    switch (generationOf(m_db)) {
+    case ITDB_IPOD_GENERATION_SHUFFLE_1:
+    case ITDB_IPOD_GENERATION_SHUFFLE_2:
+        info.playlists = false;
+        info.lossless = false;
+        info.shuffle = true;
+        break;
+    case ITDB_IPOD_GENERATION_SHUFFLE_3:
+    case ITDB_IPOD_GENERATION_SHUFFLE_4:
+        info.shuffle = true;
+        break;
+    default:
+        break;
     }
     return info;
 }
@@ -176,6 +258,12 @@ QVector<Track> IpodDb::tracks() const
     for (GList *l = m_db->tracks; l; l = l->next)
         out.append(describe(static_cast<Itdb_Track *>(l->data)));
     return out;
+}
+
+Track IpodDb::track(quint64 dbid) const
+{
+    Itdb_Track *track = m_byId.value(dbid);
+    return track ? describe(track) : Track();
 }
 
 QVector<Playlist> IpodDb::playlists() const
@@ -369,13 +457,85 @@ bool IpodDb::write(QString *error)
         *error = QStringLiteral("The iPod isn't open");
         return false;
     }
+    const bool earlyShuffle = isEarlyShuffle();
+    if (earlyShuffle)
+        orderForShuffle();
+    // Where libgpod puts the SysInfo that says what a shuffle is.
+    if (m_identified)
+        QDir(m_mountpoint).mkpath(QStringLiteral("iPod_Control/Device"));
     GError *gerror = nullptr;
     if (!itdb_write(m_db, &gerror)) {
         *error = takeError(&gerror, QStringLiteral("Couldn't write the iPod's database"));
         return false;
     }
+    // A SysInfo that couldn't be written is noted but doesn't stop the write.
+    if (gerror)
+        qWarning("omapod: %s", qPrintable(takeError(&gerror, {})));
+    m_identified = false;
+    const bool ok = !earlyShuffle || fixShuffleDb(error);
     // The iPod is often unplugged right after; make sure it's on its disk.
     sync();
+    return ok;
+}
+
+// The first two shuffles play their songs in the order the database lists
+// them, when they aren't shuffling: albums together, in track order, as
+// iTunes left them.
+void IpodDb::orderForShuffle()
+{
+    Itdb_Playlist *mpl = itdb_playlist_mpl(m_db);
+    if (!mpl)
+        return;
+    QHash<Itdb_Track *, QString> keys;
+    for (GList *l = mpl->members; l; l = l->next) {
+        auto *track = static_cast<Itdb_Track *>(l->data);
+        keys.insert(track, Order::songKey(describe(track)));
+    }
+    mpl->members = g_list_sort_with_data(
+        mpl->members,
+        [](gconstpointer a, gconstpointer b, gpointer data) -> gint {
+            const auto &keys = *static_cast<QHash<Itdb_Track *, QString> *>(data);
+            const QString &ka = keys.value(static_cast<Itdb_Track *>(const_cast<gpointer>(a)));
+            const QString &kb = keys.value(static_cast<Itdb_Track *>(const_cast<gpointer>(b)));
+            return ka < kb ? -1 : kb < ka ? 1 : 0;
+        },
+        &keys);
+}
+
+// libgpod writes a first- or second-generation shuffle's iTunesSD with its
+// "play when shuffling" flag the wrong way round, so the shuffle would skip
+// every song in shuffle mode. It's set right here, and the volume is left
+// alone, as iTunes leaves it: libgpod's own value isn't what iTunes writes.
+bool IpodDb::fixShuffleDb(QString *error)
+{
+    gchar *found = itdb_get_itunessd_path(QFile::encodeName(m_mountpoint).constData());
+    const QString path = found ? QFile::decodeName(found) : QString();
+    g_free(found);
+    QFile file(path);
+    if (path.isEmpty() || !file.open(QIODevice::ReadWrite)) {
+        *error = QStringLiteral("Couldn't open the shuffle's song list");
+        return false;
+    }
+    const qint64 count = g_list_length(m_db->tracks);
+    const QByteArray header = file.read(3);
+    const qint64 listed = header.size() == 3 ? (uchar(header[0]) << 16) | (uchar(header[1]) << 8) | uchar(header[2]) : -1;
+    if (listed != count || file.size() != ShuffleHeader + count * ShuffleEntry) {
+        qWarning("omapod: the shuffle's iTunesSD isn't laid out as expected; leaving it as libgpod wrote it");
+        return true;
+    }
+    qint64 entry = ShuffleHeader;
+    for (GList *l = m_db->tracks; l; l = l->next, entry += ShuffleEntry) {
+        const auto *track = static_cast<Itdb_Track *>(l->data);
+        if (track->volume == 0 && !(file.seek(entry + ShuffleVolume) && file.write(QByteArray(3, '\0')) == 3))
+            break;
+        const char play = track->skip_when_shuffling ? 0 : 1;
+        if (!file.seek(entry + ShufflePlayFlag) || file.write(&play, 1) != 1)
+            break;
+    }
+    if (entry != ShuffleHeader + count * ShuffleEntry || !file.flush()) {
+        *error = QStringLiteral("Couldn't write the shuffle's song list");
+        return false;
+    }
     return true;
 }
 

@@ -32,19 +32,25 @@ ApplicationWindow {
     function focusList() { if (backend.view === "albums") albums.forceActiveFocus(); else songTable.forceActiveFocus() }
 
     function requestQuit() {
-        if (!backend.adding) { quitting = true; Qt.quit(); return }
+        if (!backend.anyAdding) { quitting = true; Qt.quit(); return }
         confirm.ask(qsTr("Quit while adding?"),
-                    qsTr("%1 of %2 songs are on the iPod. The rest won't be added; what's there is kept.").arg(backend.addDone).arg(backend.addTotal),
+                    backend.ipods.count > 1
+                        ? qsTr("%1 of %2 songs are on the iPods. The rest won't be added; what's there is kept.").arg(backend.allAddDone).arg(backend.allAddTotal)
+                        : qsTr("%1 of %2 songs are on the iPod. The rest won't be added; what's there is kept.").arg(backend.allAddDone).arg(backend.allAddTotal),
                     [{ text: qsTr("Keep adding"), mnemonic: "K" }, { text: qsTr("Quit"), mnemonic: "Q", primary: true }], 1,
                     function(index) { if (index === 1) { quitting = true; Qt.quit() } })
     }
     function requestEject() {
         if (!ready) return
-        if (!backend.adding) { backend.eject(); return }
-        confirm.ask(qsTr("Eject while adding?"),
-                    qsTr("Adding stops; the %1 songs already on the iPod stay.").arg(backend.addDone),
+        requestEjectIpod(backend.currentMount, backend.ipodName, backend.adding, backend.addDone)
+    }
+    // Any plugged-in iPod, from the sidebar's list as well as the shown one.
+    function requestEjectIpod(mount, name, adding, done) {
+        if (!adding) { backend.ejectIpod(mount); return }
+        confirm.ask(backend.ipods.count > 1 ? qsTr("Eject %1 while adding?").arg(name) : qsTr("Eject while adding?"),
+                    qsTr("Adding stops; the %1 songs already on the iPod stay.").arg(done),
                     [{ text: qsTr("Keep adding"), mnemonic: "K" }, { text: qsTr("Eject"), mnemonic: "E", primary: true }], 1,
-                    function(index) { if (index === 1) backend.eject() })
+                    function(index) { if (index === 1) backend.ejectIpod(mount) })
     }
     function requestRemove(ids) {
         if (!ids.length || !backend.writable) return
@@ -63,7 +69,7 @@ ApplicationWindow {
     }
 
     onClosing: function(close) {
-        if (backend.adding && !quitting) {
+        if (backend.anyAdding && !quitting) {
             close.accepted = false
             requestQuit()
         }
@@ -105,6 +111,7 @@ ApplicationWindow {
             anchors.leftMargin: window.ready ? 0 : -width - 1
             Behavior on anchors.leftMargin { NumberAnimation { duration: 480; easing.type: Easing.OutCubic } }
             onEjectRequested: window.requestEject()
+            onEjectIpodRequested: function(mount, name, adding, done) { window.requestEjectIpod(mount, name, adding, done) }
             onPlaylistMenuRequested: function(id, row, x, y) { playlistMenu.openFor(id, row, x, y) }
         }
 
@@ -286,7 +293,7 @@ ApplicationWindow {
         enabled: window.ready && !window.overlayOpen && !(window.typing && header.search.activeFocus)
         onActivated: { header.search.forceActiveFocus(); header.search.selectAll() }
     }
-    Shortcut { sequence: "N"; context: Qt.ApplicationShortcut; enabled: window.keysFree && backend.writable; onActivated: sidebar.newPlaylist(backend.songs.selectedIds()) }
+    Shortcut { sequence: "N"; context: Qt.ApplicationShortcut; enabled: window.keysFree && backend.writable && backend.playlistsSupported; onActivated: sidebar.newPlaylist(backend.songs.selectedIds()) }
     Shortcut { sequence: "Delete"; context: Qt.ApplicationShortcut; enabled: window.keysFree; onActivated: window.deleteKey(false) }
     Shortcut { sequence: "Shift+Delete"; context: Qt.ApplicationShortcut; enabled: window.keysFree; onActivated: window.deleteKey(true) }
     Shortcut { sequence: StandardKey.SelectAll; context: Qt.ApplicationShortcut; enabled: window.keysFree; onActivated: backend.songs.selectAll() }
@@ -296,10 +303,13 @@ ApplicationWindow {
     Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: window.keysFree; onActivated: backend.showView("albums") }
     Shortcut { sequences: ["Backspace", "Alt+Left"]; context: Qt.ApplicationShortcut; enabled: window.keysFree && backend.view === "album"; onActivated: backend.showView("albums") }
     Shortcut { sequence: "E"; context: Qt.ApplicationShortcut; enabled: window.keysFree; onActivated: window.requestEject() }
+    // With more than one iPod plugged in, step through them.
+    Shortcut { sequence: "Ctrl+Tab"; context: Qt.ApplicationShortcut; enabled: !window.overlayOpen && backend.ipods.count > 1; onActivated: backend.nextIpod(1) }
+    Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab"]; context: Qt.ApplicationShortcut; enabled: !window.overlayOpen && backend.ipods.count > 1; onActivated: backend.nextIpod(-1) }
     Shortcut {
         sequence: "F2"
         context: Qt.ApplicationShortcut
-        enabled: window.keysFree && backend.writable
+        enabled: window.keysFree && backend.writable && backend.playlistsSupported
         onActivated: if (backend.view === "playlist") sidebar.renamePlaylist(backend.viewId)
     }
     Shortcut {

@@ -1,5 +1,6 @@
 #include "session.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -68,9 +69,9 @@ private:
 }
 
 Session::Session(const QString &mountpoint, const QString &id, const QString &dataDirectory,
-                 const QString &cacheDirectory, QObject *parent)
+                 const QString &cacheDirectory, int usbProduct, QObject *parent)
     : QObject(parent), m_mountpoint(mountpoint), m_id(id), m_dataDirectory(dataDirectory),
-      m_workDirectory(cacheDirectory + "/convert/" + id)
+      m_workDirectory(cacheDirectory + "/convert/" + id), m_usbProduct(usbProduct)
 {
     // Conversions are the slow part; a few at once keeps the iPod busy
     // without making the desktop crawl.
@@ -86,7 +87,7 @@ Session::~Session()
 void Session::open()
 {
     QString error;
-    if (!m_db.open(m_mountpoint, &error)) {
+    if (!m_db.open(m_mountpoint, &error, m_usbProduct)) {
         emit openFailed(error);
         return;
     }
@@ -110,6 +111,8 @@ void Session::open()
             m_known[Media::sameSongKey(track.title, track.artist, track.album)].append({track.lengthMs, track.dbid});
     }
     m_artworkSupported = device.artwork;
+    m_lossless = device.lossless;
+    m_spare = spareFor(diskSpace(m_mountpoint).total);
     emit opened(device, tracks, m_db.playlists());
     reportSpace();
 }
@@ -160,7 +163,7 @@ void Session::add(int job, const QStringList &paths)
         return;
     const QStringList files = Media::musicFiles(paths);
     for (const QString &file : files)
-        m_queue.enqueue({job, file});
+        m_queue.enqueue({job, file, nullptr});
     m_total += files.size();
     if (files.isEmpty()) {
         if (m_inflight.isEmpty() && m_queue.isEmpty())
@@ -171,10 +174,48 @@ void Session::add(int job, const QStringList &paths)
     fill();
 }
 
-Prepared Session::prepare(int job, const QString &path, int serial) const
+void Session::addCopies(int job, const QVector<CopySource> &sources)
 {
+    if (!m_open)
+        return;
+    for (const CopySource &source : sources)
+        m_queue.enqueue({job, source.file, std::make_shared<const CopySource>(source)});
+    m_total += sources.size();
+    if (sources.isEmpty()) {
+        if (m_inflight.isEmpty() && m_queue.isEmpty())
+            emit addsFinished(0, 0, 0, tr("There's nothing there to copy"));
+        return;
+    }
+    emit progress(m_done, m_total, QString());
+    fill();
+}
+
+QVector<CopySource> Session::copySources(const QList<quint64> &dbids)
+{
+    QVector<CopySource> out;
+    if (!m_open)
+        return out;
+    for (const quint64 dbid : dbids) {
+        const QString file = m_db.trackFile(dbid);
+        if (file.isEmpty() || !m_db.hasTrack(dbid))
+            continue;
+        CopySource source{file, m_db.track(dbid), {}};
+        if (source.meta.hasArtwork) {
+            const QImage image = m_db.artwork(dbid);
+            QBuffer png(&source.artwork);
+            if (!image.isNull() && png.open(QIODevice::WriteOnly))
+                image.save(&png, "PNG");
+        }
+        out.append(source);
+    }
+    return out;
+}
+
+Prepared Session::prepare(const Queued &queued, int serial) const
+{
+    const QString &path = queued.path;
     Prepared p;
-    p.job = job;
+    p.job = queued.job;
     p.source = path;
     if (m_cancel)
         return p;
@@ -184,13 +225,30 @@ Prepared Session::prepare(int job, const QString &path, int serial) const
         return p;
     }
     p.meta = Media::describe(path, probe);
+    if (queued.copy) {
+        // What the other iPod knows about it outranks the file's own tags,
+        // which an iPod's files don't always carry.
+        const Track &known = queued.copy->meta;
+        const Track fromFile = p.meta;
+        p.meta = known;
+        if (known.title.isEmpty())
+            p.meta.title = fromFile.title;
+        p.meta.dbid = 0;
+        p.meta.plays = 0;
+        p.meta.added = 0;
+        p.meta.hasArtwork = false;
+        p.meta.mediaType = known.isAudiobook() ? MediaType::Audiobook : MediaType::Audio;
+        p.meta.lengthMs = fromFile.lengthMs > 0 ? fromFile.lengthMs : known.lengthMs;
+        p.meta.bitrate = fromFile.bitrate;
+        p.meta.sampleRate = fromFile.sampleRate;
+    }
     if (const quint64 existing = knownDuplicate(p.meta)) {
         p.duplicateOf = existing;
         return p;
     }
     Media::Plan plan;
     QString error;
-    if (!Media::plan(path, probe, &plan, &error)) {
+    if (!Media::plan(path, probe, &plan, &error, m_lossless)) {
         p.error = tr("Not a music file");
         return p;
     }
@@ -213,19 +271,22 @@ Prepared Session::prepare(int job, const QString &path, int serial) const
                 p.meta.lengthMs = static_cast<int>(converted.duration * 1000);
         }
     }
-    if (m_artworkSupported)
+    if (m_artworkSupported) {
         p.artwork = Media::artwork(path, probe);
+        if (p.artwork.isEmpty() && queued.copy)
+            p.artwork = queued.copy->artwork;
+    }
     return p;
 }
 
 void Session::fill()
 {
     while (!m_queue.isEmpty() && m_inflight.size() < m_pool.maxThreadCount() + 1) {
-        const auto [job, path] = m_queue.dequeue();
+        const Queued queued = m_queue.dequeue();
         const int serial = ++m_serial;
         auto watcher = std::make_shared<QFutureWatcher<Prepared>>();
         connect(watcher.get(), &QFutureWatcher<Prepared>::finished, this, &Session::commitReady);
-        watcher->setFuture(QtConcurrent::run(&m_pool, [this, job, path, serial] { return prepare(job, path, serial); }));
+        watcher->setFuture(QtConcurrent::run(&m_pool, [this, queued, serial] { return prepare(queued, serial); }));
         m_inflight.append({watcher});
     }
 }
@@ -273,7 +334,7 @@ void Session::commit(Prepared p)
         return;
     }
     const qint64 size = QFileInfo(p.file).size();
-    if (m_full || diskSpace(m_mountpoint).free < size + SpareBytes) {
+    if (m_full || diskSpace(m_mountpoint).free < size + m_spare) {
         m_full = true;
         ++m_failed;
         emit addFailed(p.job, p.source, tr("The iPod is full"));
@@ -395,7 +456,7 @@ void Session::backupOnce()
     const QString root = m_dataDirectory + "/backups/" + m_id;
     const QString folder = root + "/" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
     QDir().mkpath(folder);
-    for (const char *path : {"iTunes/iTunesDB", "iTunes/iTunesCDB", "Artwork/ArtworkDB"}) {
+    for (const char *path : {"iTunes/iTunesDB", "iTunes/iTunesCDB", "iTunes/iTunesSD", "Artwork/ArtworkDB"}) {
         const QString source = m_mountpoint + "/iPod_Control/" + QLatin1String(path);
         if (QFileInfo(source).isFile())
             QFile::copy(source, folder + "/" + QFileInfo(source).fileName());

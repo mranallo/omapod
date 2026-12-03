@@ -63,26 +63,42 @@ ArtProvider::ArtProvider()
     m_cache.setMaxCost(64 * 1024);
 }
 
-void ArtProvider::setSession(Session *session)
+void ArtProvider::setSession(int ipod, Session *session)
 {
-    QSet<ArtResponse *> orphans;
+    QList<ArtResponse *> orphans;
     {
         QMutexLocker lock(&m_mutex);
-        m_session = session;
-        m_cache.clear();
-        orphans.swap(m_pending);
+        if (session) {
+            m_sessions.insert(ipod, session);
+            return;
+        }
+        m_sessions.remove(ipod);
+        const QString prefix = QStringLiteral("%1-").arg(ipod);
+        for (const QString &key : m_cache.keys())
+            if (key.startsWith(prefix))
+                m_cache.remove(key);
+        for (auto it = m_pending.begin(); it != m_pending.end();) {
+            if (it.value() == ipod) {
+                orphans.append(it.key());
+                it = m_pending.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
-    // Requests the old iPod will never answer are answered empty.
+    // Requests a closed iPod will never answer are answered empty.
     for (ArtResponse *response : std::as_const(orphans))
         response->finish({});
 }
 
 QQuickImageResponse *ArtProvider::requestImageResponse(const QString &id, const QSize &requestedSize)
 {
-    // "<song id>?r=<roundness>"; the picture is cached by song, whatever the
-    // corners.
+    // "<iPod>-<song id>?r=<roundness>"; the picture is cached by song,
+    // whatever the corners.
     const QString key = id.section('?', 0, 0);
     const double roundness = QUrlQuery(id.section('?', 1)).queryItemValue("r").toDouble();
+    const int ipod = key.section('-', 0, 0).toInt();
+    const quint64 dbid = key.section('-', 1).toULongLong();
     auto *response = new ArtResponse(requestedSize, roundness);
     QPointer<Session> session;
     {
@@ -93,15 +109,14 @@ QQuickImageResponse *ArtProvider::requestImageResponse(const QString &id, const 
             response->finish(image);
             return response;
         }
-        session = m_session;
+        session = m_sessions.value(ipod);
         if (session)
-            m_pending.insert(response);
+            m_pending.insert(response, ipod);
     }
     if (!session) {
         response->finish({});
         return response;
     }
-    const quint64 dbid = key.toULongLong();
     QMetaObject::invokeMethod(
         session.data(),
         [this, session, response, dbid, key] {

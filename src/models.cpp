@@ -7,6 +7,21 @@ SongModel::SongModel(const QHash<quint64, Track> *store, QObject *parent)
 {
 }
 
+void SongModel::setStore(const QHash<quint64, Track> *store, const QString &artPrefix)
+{
+    const bool hadRows = !m_keys.isEmpty();
+    const bool hadSelection = !m_selected.isEmpty() || m_cursor >= 0;
+    m_store = store;
+    m_artPrefix = artPrefix;
+    m_selected.clear();
+    m_anchor = m_cursor = -1;
+    resetKeys({});
+    if (hadRows)
+        emit countChanged();
+    if (hadSelection)
+        emit selectionChanged();
+}
+
 QHash<int, QByteArray> SongModel::roleNames() const
 {
     return {
@@ -45,7 +60,7 @@ QVariant SongModel::data(const QModelIndex &index, int role) const
     case PlaysRole:
         return t.plays;
     case ArtRole:
-        return t.hasArtwork ? QString::number(t.dbid) : QString();
+        return t.hasArtwork ? m_artPrefix + QString::number(t.dbid) : QString();
     case SelectedRole:
         return m_selected.contains(key);
     case KindRole:
@@ -247,9 +262,19 @@ QVariant AlbumModel::data(const QModelIndex &index, int role) const
     case LengthRole:
         return static_cast<double>(album.lengthMs);
     case ArtRole:
-        return album.art ? QString::number(album.art) : QString();
+        return album.art ? m_artPrefix + QString::number(album.art) : QString();
     }
     return {};
+}
+
+void AlbumModel::clear(const QString &artPrefix)
+{
+    const bool had = !m_keys.isEmpty();
+    m_artPrefix = artPrefix;
+    m_albums.clear();
+    resetKeys({});
+    if (had)
+        emit countChanged();
 }
 
 void AlbumModel::setAlbums(const QVector<Album> &albums)
@@ -274,6 +299,16 @@ void AlbumModel::setAlbums(const QVector<Album> &albums)
 PlaylistModel::PlaylistModel(const QVector<Playlist> *playlists, const QHash<quint64, Track> *store, QObject *parent)
     : KeyedListModel<quint64>(parent), m_playlists(playlists), m_store(store)
 {
+}
+
+void PlaylistModel::setSource(const QVector<Playlist> *playlists, const QHash<quint64, Track> *store)
+{
+    const bool had = !m_keys.isEmpty();
+    m_playlists = playlists;
+    m_store = store;
+    resetKeys({});
+    if (had)
+        emit countChanged();
 }
 
 QHash<int, QByteArray> PlaylistModel::roleNames() const
@@ -322,4 +357,71 @@ void PlaylistModel::sync()
 int PlaylistModel::rowOf(const QString &id) const
 {
     return m_keys.indexOf(id.toULongLong());
+}
+
+// ---- iPods
+
+QHash<int, QByteArray> IpodModel::roleNames() const
+{
+    return {{MountRole, "mount"},       {NameRole, "name"},         {ModelRole, "model"},
+            {StateRole, "status"},       {ProblemRole, "problem"},   {CurrentRole, "current"},
+            {WritableRole, "writable"}, {ShuffleRole, "shuffle"},   {PlaylistsRole, "playlists"},
+            {AddDoneRole, "addDone"},   {AddTotalRole, "addTotal"}, {SavingRole, "saving"},
+            {UnsavedRole, "unsaved"},   {CapacityRole, "capacity"}, {FreeRole, "free"}};
+}
+
+QVariant IpodModel::data(const QModelIndex &index, int role) const
+{
+    if (!index.isValid() || index.row() >= m_keys.size())
+        return {};
+    const IpodRow row = m_rows.value(m_keys[index.row()]);
+    switch (role) {
+    case MountRole:
+        return row.mount;
+    case NameRole:
+        return row.name;
+    case ModelRole:
+        return row.model;
+    case StateRole:
+        return row.state;
+    case ProblemRole:
+        return row.problem;
+    case CurrentRole:
+        return row.current;
+    case WritableRole:
+        return row.writable;
+    case ShuffleRole:
+        return row.shuffle;
+    case PlaylistsRole:
+        return row.playlists;
+    case AddDoneRole:
+        return row.addDone;
+    case AddTotalRole:
+        return row.addTotal;
+    case SavingRole:
+        return row.saving;
+    case UnsavedRole:
+        return row.unsaved;
+    case CapacityRole:
+        return row.capacity;
+    case FreeRole:
+        return row.free;
+    }
+    return {};
+}
+
+void IpodModel::setIpods(const QVector<IpodRow> &rows)
+{
+    QHash<QString, IpodRow> byMount;
+    QVector<QString> keys;
+    for (const IpodRow &row : rows) {
+        byMount.insert(row.mount, row);
+        keys.append(row.mount);
+    }
+    const int before = m_keys.size();
+    m_rows = byMount;
+    setKeys(keys);
+    touchAll();
+    if (before != m_keys.size())
+        emit countChanged();
 }

@@ -31,6 +31,8 @@ Rectangle {
             [qsTr("Delete"), qsTr("Delete songs from the iPod, after asking")] ] },
         { title: qsTr("The iPod"), keys: [
             [qsTr("E"), qsTr("Eject")],
+            [qsTr("Ctrl+Tab"), qsTr("Show the next iPod")],
+            [qsTr("Drag"), qsTr("Songs onto another iPod to copy them")],
             [qsTr("?"), qsTr("These shortcuts")],
             [qsTr("Q"), qsTr("Quit")] ] }
     ]

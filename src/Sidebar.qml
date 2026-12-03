@@ -2,14 +2,15 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// The iPod, as a panel: its name over the wheel, how full it is, its
-// library and its playlists, and what it's doing.
+// The iPod, as a panel: its name over the wheel, how full it is, the other
+// iPods plugged in, its library and its playlists, and what it's doing.
 Rectangle {
     id: side
 
     readonly property Item wheelSlot: hero.wheelSlot
     property alias playlistList: lists
     signal ejectRequested()
+    signal ejectIpodRequested(string mount, string name, bool adding, int done)
     signal playlistMenuRequested(string id, Item row, real x, real y)
 
     color: theme.mix(theme.background, theme.foreground, theme.dark ? 0.025 : 0.02)
@@ -59,6 +60,26 @@ Rectangle {
             Layout.topMargin: 16
             Layout.leftMargin: 4
             Layout.rightMargin: 4
+        }
+
+        // More than one iPod plugged in: all of them, to switch between and
+        // to drop songs on.
+        SectionLabel {
+            visible: backend.ipods.count > 1
+            Layout.topMargin: 22
+            Layout.bottomMargin: 6
+            text: qsTr("IPODS")
+        }
+        Column {
+            visible: backend.ipods.count > 1
+            Layout.fillWidth: true
+            spacing: 1
+            Repeater {
+                model: backend.ipods
+                IpodRow {
+                    onEjectRequested: function(mount, name, adding, done) { side.ejectIpodRequested(mount, name, adding, done) }
+                }
+            }
         }
 
         SectionLabel {
@@ -114,6 +135,7 @@ Rectangle {
         }
 
         Item {
+            visible: backend.playlistsSupported
             Layout.fillWidth: true
             Layout.topMargin: 20
             Layout.bottomMargin: 6
@@ -136,6 +158,7 @@ Rectangle {
 
         ListView {
             id: lists
+            visible: backend.playlistsSupported
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -185,6 +208,24 @@ Rectangle {
                     var id = backend.createPlaylist("", [])
                     backend.addUrls(urls, id)
                 }
+            }
+        }
+
+        // The first two shuffles play one list: every song, in order.
+        Item {
+            visible: !backend.playlistsSupported
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Text {
+                x: 10
+                y: 20
+                width: parent.width - 20
+                wrapMode: Text.WordWrap
+                text: qsTr("This shuffle has no playlists: it plays every song on it, in the order Songs lists them.")
+                color: theme.faint
+                font.family: Style.font
+                font.pixelSize: Style.small
+                lineHeight: 1.2
             }
         }
 

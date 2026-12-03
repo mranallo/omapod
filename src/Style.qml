@@ -38,6 +38,7 @@ QtObject {
     readonly property string iconDelete: "\u{F01B4}"
     readonly property string iconPencil: "\u{F03EB}"
     readonly property string iconUsb: "\u{F0553}"
+    readonly property string iconCopy: "\u{F018F}"
     readonly property string iconKeyboard: "\u{F030C}"
 
     // The colors for what fills an iPod, from the theme's own hues.

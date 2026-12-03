@@ -213,7 +213,7 @@ Track describe(const QString &path, const Probe &probe)
     return track;
 }
 
-bool plan(const QString &path, const Probe &probe, Plan *out, QString *error)
+bool plan(const QString &path, const Probe &probe, Plan *out, QString *error, bool lossless)
 {
     if (!probe.ok) {
         *error = QStringLiteral("Not a music file");
@@ -248,7 +248,7 @@ bool plan(const QString &path, const Probe &probe, Plan *out, QString *error)
         *out = {Mode::Remux, aac};
         return true;
     }
-    if (codec == "alac" && probe.bits <= 16) {
+    if (codec == "alac" && probe.bits <= 16 && lossless) {
         *out = {ext == "m4a" ? Mode::Copy : Mode::Remux, QStringLiteral("Apple Lossless audio file")};
         return true;
     }
@@ -256,7 +256,7 @@ bool plan(const QString &path, const Probe &probe, Plan *out, QString *error)
         *out = {Mode::Copy, QStringLiteral("WAV audio file")};
         return true;
     }
-    if (codec == "pcm_s16be" && (ext == "aif" || ext == "aiff")) {
+    if (codec == "pcm_s16be" && (ext == "aif" || ext == "aiff") && lossless) {
         *out = {Mode::Copy, QStringLiteral("AIFF audio file")};
         return true;
     }

@@ -44,8 +44,9 @@ QStringList musicFiles(const QStringList &paths);
 Probe probe(const QString &path);
 Probe parseProbe(const QByteArray &ffprobeJson);
 Track describe(const QString &path, const Probe &probe);
-// False with a reason when it isn't something the iPod can take.
-bool plan(const QString &path, const Probe &probe, Plan *out, QString *error);
+// False with a reason when it isn't something the iPod can take. Without
+// `lossless` (the first two shuffles), Apple Lossless and AIFF become AAC.
+bool plan(const QString &path, const Probe &probe, Plan *out, QString *error, bool lossless = true);
 bool convert(const QString &path, const Probe &probe, Mode mode, const QString &out, QString *error,
              const std::atomic<bool> *cancel = nullptr);
 // The track's own picture, or one beside it named like a cover.

@@ -24,36 +24,21 @@ double estimateOnIpod(const QString &path)
     return static_cast<double>(info.size()) * (lossless.contains(ext) ? 0.25 : 1.0);
 }
 
-QString folded(const QString &text)
-{
-    return text.trimmed().toCaseFolded();
-}
-
-// "The Beatles" files under B, as on the iPod.
-QString artistSortKey(const QString &artist)
-{
-    QString key = folded(artist);
-    if (key.startsWith(QLatin1String("the ")))
-        key = key.mid(4);
-    return key;
-}
-
 QString albumKeyOf(const Track &track)
 {
-    return folded(track.albumOwner()) + QChar(0x1f) + folded(track.album);
+    return Order::folded(track.albumOwner()) + QChar(0x1f) + Order::folded(track.album);
+}
 }
 
-QString songSortKey(const Track &t)
+QString Backend::Ipod::name() const
 {
-    const QString artist = artistSortKey(t.sortArtist.isEmpty() ? t.albumOwner() : t.sortArtist);
-    const QString album = folded(t.sortAlbum.isEmpty() ? t.album : t.sortAlbum);
-    return artist + QChar(0x1f) + album + QChar(0x1f) + QStringLiteral("%1%2").arg(t.discNumber, 3, 10, QChar('0')).arg(t.trackNumber, 4, 10, QChar('0'))
-           + folded(t.sortTitle.isEmpty() ? t.title : t.sortTitle);
-}
+    if (!device.name.isEmpty())
+        return device.name;
+    return mount.label.isEmpty() ? QStringLiteral("iPod") : mount.label;
 }
 
 Backend::Backend(FilePicker *picker, ArtProvider *art, QObject *parent)
-    : QObject(parent), m_picker(picker), m_art(art), m_songs(&m_tracks), m_playlistModel(&m_playlists, &m_tracks)
+    : QObject(parent), m_picker(picker), m_art(art), m_songs(&m_noTracks), m_playlistModel(&m_noPlaylists, &m_noTracks)
 {
     m_dataDirectory = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/omapod";
     m_cacheDirectory = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/omapod";
@@ -73,7 +58,13 @@ Backend::Backend(FilePicker *picker, ArtProvider *art, QObject *parent)
     });
 
     if (m_picker) {
-        connect(m_picker, &FilePicker::picked, this, [this](const QList<QUrl> &urls) { addUrls(urls); });
+        // Picked files go to the iPod that was shown when the picker opened.
+        connect(m_picker, &FilePicker::picked, this, [this](const QList<QUrl> &urls) {
+            if (!m_pickTarget.isEmpty() && find(m_pickTarget))
+                addUrlsToIpod(m_pickTarget, urls);
+            else
+                addUrls(urls);
+        });
         connect(m_picker, &FilePicker::failed, this, &Backend::toast);
     }
 
@@ -83,22 +74,16 @@ Backend::Backend(FilePicker *picker, ArtProvider *art, QObject *parent)
         emit stateChanged();
     });
     connect(&m_devices, &DeviceWatcher::problem, this, [this](const QString &message) {
-        if (m_state == "waiting" || m_state == "ejected")
-            setState("waiting", message);
-        else
+        if (!m_current) {
+            m_state = QStringLiteral("waiting");
+            m_problem = message;
+            m_ejectedName.clear();
+            emit stateChanged();
+        } else {
             emit toast(message);
-    });
-    connect(&m_devices, &DeviceWatcher::ejected, this, [this](const QString &, const QString &error) {
-        if (!error.isEmpty()) {
-            emit toast(tr("Couldn't eject the iPod: %1").arg(error));
-            m_mount = {};
-            setState("waiting");
-            devicesChanged();
-            return;
         }
-        setState("ejected");
-        devicesChanged();
     });
+    connect(&m_devices, &DeviceWatcher::ejected, this, &Backend::deviceEjected);
 
     const QString extra = qEnvironmentVariable("OMAPOD_EXTRA_MOUNTS");
     m_devices.setExtraMounts(extra.split(':', Qt::SkipEmptyParts), qEnvironmentVariable("OMAPOD_ONLY_EXTRA") == "1");
@@ -116,128 +101,318 @@ void Backend::setFolders(const QString &dataDirectory, const QString &cacheDirec
     m_cacheDirectory = cacheDirectory;
 }
 
-void Backend::setState(const QString &state, const QString &problem)
+// ---- what the window shows
+
+QString Backend::state() const
 {
-    if (state == m_state && problem == m_problem)
-        return;
-    m_state = state;
-    m_problem = problem;
-    if (state != "ejected")
-        m_ejectedName.clear();
-    emit stateChanged();
+    return m_current ? m_current->state : m_state;
 }
 
-// ---- devices and the session
-
-QVariantList Backend::ipods() const
+QString Backend::problem() const
 {
-    QVariantList out;
-    for (const IpodMount &ipod : m_devices.ipods())
-        out.append(QVariantMap{{"mount", ipod.mountpoint}, {"label", ipod.label}});
-    return out;
+    return m_current ? m_current->problem : m_problem;
+}
+
+QString Backend::ejectedName() const
+{
+    if (m_current && m_current->state == "ejecting")
+        return m_current->name();
+    return m_ejectedName;
+}
+
+QString Backend::ipodName() const
+{
+    return m_current ? m_current->name() : QStringLiteral("iPod");
 }
 
 QString Backend::ipodModel() const
 {
-    if (m_device.generation.isEmpty())
-        return m_device.capacityGb > 0 ? tr("iPod · %1 GB").arg(m_device.capacityGb) : QStringLiteral("iPod");
+    return m_current ? modelText(m_current->device) : QString();
+}
+
+QString Backend::modelText(const DeviceInfo &device)
+{
+    if (device.generation.isEmpty())
+        return device.capacityGb > 0 ? tr("iPod · %1 GB").arg(device.capacityGb) : QStringLiteral("iPod");
     // libgpod says "Classic (2nd Gen.)"; the iPod's own name reads better.
-    QString generation = m_device.generation;
+    QString generation = device.generation;
     generation.remove(QRegularExpression(R"(\s*\(.*\)\s*)"));
-    return m_device.capacityGb > 0 ? tr("iPod %1 · %2 GB").arg(generation).arg(m_device.capacityGb)
-                                   : tr("iPod %1").arg(generation);
+    return device.capacityGb > 0 ? tr("iPod %1 · %2 GB").arg(generation).arg(device.capacityGb)
+                                 : tr("iPod %1").arg(generation);
+}
+
+bool Backend::anyAdding() const
+{
+    return std::any_of(m_ipods.begin(), m_ipods.end(), [](const auto &ipod) { return ipod->adding(); });
+}
+
+int Backend::allAddDone() const
+{
+    int done = 0;
+    for (const auto &ipod : m_ipods)
+        done += ipod->addDone;
+    return done;
+}
+
+int Backend::allAddTotal() const
+{
+    int total = 0;
+    for (const auto &ipod : m_ipods)
+        total += ipod->addTotal;
+    return total;
+}
+
+// ---- the iPods
+
+Backend::Ipod *Backend::find(const QString &mountpoint) const
+{
+    for (const auto &ipod : m_ipods)
+        if (ipod->mount.mountpoint == mountpoint)
+            return ipod.get();
+    return nullptr;
+}
+
+Backend::Ipod *Backend::byNumber(int number) const
+{
+    for (const auto &ipod : m_ipods)
+        if (ipod->number == number)
+            return ipod.get();
+    return nullptr;
+}
+
+// The iPod a session's signal is about, if that session is still its own: a
+// closed session's last words are ignored.
+Backend::Ipod *Backend::sessionIpod(int number, const Session *session) const
+{
+    Ipod *ipod = byNumber(number);
+    return ipod && ipod->session == session ? ipod : nullptr;
+}
+
+void Backend::updateIpodList()
+{
+    QVector<IpodRow> rows;
+    rows.reserve(int(m_ipods.size()));
+    for (const auto &ipod : m_ipods) {
+        IpodRow row;
+        row.mount = ipod->mount.mountpoint;
+        row.name = ipod->name();
+        row.model = modelText(ipod->device);
+        row.state = ipod->state;
+        row.problem = ipod->problem;
+        row.current = ipod.get() == m_current;
+        row.writable = ipod->mount.writable;
+        row.shuffle = ipod->device.shuffle;
+        row.playlists = ipod->device.playlists;
+        row.addDone = ipod->addDone;
+        row.addTotal = ipod->addTotal;
+        row.saving = ipod->saving;
+        row.unsaved = ipod->unsaved();
+        row.capacity = static_cast<double>(ipod->total);
+        row.free = static_cast<double>(ipod->free);
+        rows.append(row);
+    }
+    m_ipodModel.setIpods(rows);
 }
 
 void Backend::devicesChanged()
 {
-    emit ipodsChanged();
-    const QVector<IpodMount> ipods = m_devices.ipods();
-    if (m_state == "ejecting")
-        return;
-    if (!m_mount.mountpoint.isEmpty()) {
-        const bool present = std::any_of(ipods.begin(), ipods.end(),
-                                         [this](const IpodMount &i) { return i.mountpoint == m_mount.mountpoint; });
-        if (present)
-            return;
-        const bool lost = unsaved() || adding();
-        closeSession(false, false);
-        m_mount = {};
-        emit deviceChanged();
-        if (lost)
-            emit toast(tr("The iPod was unplugged before its changes were saved."));
-        setState("waiting");
+    const QVector<IpodMount> mounts = m_devices.ipods();
+    auto mounted = [&mounts](const QString &mountpoint) {
+        return std::any_of(mounts.begin(), mounts.end(),
+                           [&mountpoint](const IpodMount &m) { return m.mountpoint == mountpoint; });
+    };
+
+    // Unplugged without being ejected. One being ejected goes when it's done.
+    QVector<Ipod *> gone;
+    for (const auto &ipod : m_ipods)
+        if (ipod->state != "ejecting" && !mounted(ipod->mount.mountpoint))
+            gone.append(ipod.get());
+    for (Ipod *ipod : std::as_const(gone)) {
+        if (ipod->unsaved() || ipod->adding())
+            emit toast(tr("%1 was unplugged before its changes were saved.").arg(ipod->name()));
+        closeSession(ipod, false, false);
+        removeIpod(ipod);
     }
-    if (ipods.isEmpty()) {
-        if (m_state != "ejected" && m_state != "waiting")
-            setState("waiting");
-        return;
+
+    // Plugged in: each opens at once. The first is shown; the others wait in
+    // the list.
+    for (const IpodMount &mount : mounts) {
+        if (find(mount.mountpoint))
+            continue;
+        auto ipod = std::make_unique<Ipod>();
+        ipod->mount = mount;
+        ipod->number = ++m_nextNumber;
+        Ipod *added = ipod.get();
+        m_ipods.push_back(std::move(ipod));
+        openSession(added);
+        if (!m_current)
+            setCurrent(added);
     }
-    IpodMount pick = ipods.first();
-    for (const IpodMount &ipod : ipods)
-        if (ipod.mountpoint == m_chosenMount)
-            pick = ipod;
-    openSession(pick);
+
+    if (!m_current && m_state != "ejected" && m_state != "waiting") {
+        m_state = QStringLiteral("waiting");
+        emit stateChanged();
+    }
+    updateIpodList();
 }
 
-void Backend::openSession(const IpodMount &mount)
+void Backend::removeIpod(Ipod *ipod)
 {
-    closeSession(false, false);
-    m_mount = mount;
-    m_device = {};
-    m_device.name = mount.label;
-    m_total = m_free = 0;
-    m_tracks.clear();
-    m_searchText.clear();
-    m_playlists.clear();
-    m_undo.clear();
-    m_redo.clear();
-    m_generation = m_savedGeneration = 0;
-    m_tracksUnsaved = false;
-    m_saveError.clear();
-    m_view = "songs";
-    m_viewId.clear();
-    refreshNow();
-    setState("opening");
-    emit deviceChanged();
-    emit undoChanged();
-    emit saveStateChanged();
-    emit viewChanged();
+    if (ipod == m_current) {
+        Ipod *next = nextShown(ipod);
+        // Nothing left to show: back to waiting, unless it just said goodbye.
+        if (!next && m_state != "ejected") {
+            m_state = QStringLiteral("waiting");
+            m_problem.clear();
+        }
+        setCurrent(next);
+    }
+    m_ipods.erase(std::remove_if(m_ipods.begin(), m_ipods.end(), [ipod](const auto &i) { return i.get() == ipod; }),
+                  m_ipods.end());
+    updateIpodList();
+}
 
-    m_thread = new QThread(this);
-    m_thread->setObjectName("omapod-session");
-    auto *session = new Session(mount.mountpoint, mount.id, m_dataDirectory, m_cacheDirectory);
-    session->moveToThread(m_thread);
-    m_session = session;
+// Which iPod the window turns to when `leaving` goes: one that's ready if
+// there is one, else any that isn't going too.
+Backend::Ipod *Backend::nextShown(const Ipod *leaving) const
+{
+    Ipod *fallback = nullptr;
+    for (const auto &ipod : m_ipods) {
+        if (ipod.get() == leaving || ipod->state == "ejecting")
+            continue;
+        if (ipod->state == "ready")
+            return ipod.get();
+        if (!fallback)
+            fallback = ipod.get();
+    }
+    return fallback;
+}
+
+void Backend::setCurrent(Ipod *ipod)
+{
+    if (ipod == m_current)
+        return;
+    if (m_current) {
+        m_current->view = m_view;
+        m_current->viewId = m_viewId;
+    }
+    m_current = ipod;
+    m_arrived.clear();
+    m_view = ipod ? ipod->view : QStringLiteral("songs");
+    m_viewId = ipod ? ipod->viewId : QString();
+    // Back where it was, if that's still there.
+    if (m_view == "playlist" && !findPlaylist(m_viewId.toULongLong())) {
+        m_view = QStringLiteral("songs");
+        m_viewId.clear();
+    }
+    if (m_view == "album" && std::none_of(currentTracks().begin(), currentTracks().end(),
+                                          [this](const Track &t) { return albumKeyOf(t) == m_viewId; })) {
+        m_view = QStringLiteral("albums");
+        m_viewId.clear();
+    }
+    const QString prefix = ipod ? ipod->artPrefix() : QString();
+    m_songs.setStore(&currentTracks(), prefix);
+    m_albums.clear(prefix);
+    m_playlistModel.setSource(&currentPlaylists(), &currentTracks());
+    if (ipod) {
+        m_state.clear();
+        m_problem.clear();
+        m_ejectedName.clear();
+    }
+    refreshNow();
+    emit stateChanged();
+    emit deviceChanged();
+    emit progressChanged();
+    emit saveStateChanged();
+    emit undoChanged();
+    updateIpodList();
+}
+
+void Backend::selectIpod(const QString &mount)
+{
+    Ipod *ipod = find(mount);
+    if (ipod && ipod->state != "ejecting")
+        setCurrent(ipod);
+}
+
+void Backend::nextIpod(int step)
+{
+    QVector<Ipod *> shown;
+    for (const auto &ipod : m_ipods)
+        if (ipod->state != "ejecting")
+            shown.append(ipod.get());
+    if (shown.size() < 2)
+        return;
+    const int at = int(shown.indexOf(m_current));
+    const int n = int(shown.size());
+    setCurrent(shown[((at < 0 ? 0 : at) + step % n + n) % n]);
+}
+
+void Backend::openSession(Ipod *ipod)
+{
+    const int number = ipod->number;
+    ipod->thread = new QThread(this);
+    ipod->thread->setObjectName(QStringLiteral("omapod-session-%1").arg(number));
+    auto *session = new Session(ipod->mount.mountpoint, ipod->mount.id, m_dataDirectory, m_cacheDirectory,
+                                ipod->mount.usbProduct);
+    session->moveToThread(ipod->thread);
+    ipod->session = session;
+    m_art->setSession(number, session);
 
     connect(session, &Session::opened, this,
-            [this](const DeviceInfo &device, const QVector<Track> &tracks, const QVector<Playlist> &playlists) {
-                m_device = device;
-                if (m_device.name.isEmpty())
-                    m_device.name = m_mount.label;
+            [this, number, session](const DeviceInfo &device, const QVector<Track> &tracks,
+                                    const QVector<Playlist> &playlists) {
+                Ipod *ipod = sessionIpod(number, session);
+                if (!ipod)
+                    return;
+                ipod->device = device;
+                if (ipod->device.name.isEmpty())
+                    ipod->device.name = ipod->mount.label;
                 for (const Track &track : tracks) {
-                    m_tracks.insert(track.dbid, track);
-                    indexTrack(track);
+                    ipod->tracks.insert(track.dbid, track);
+                    indexTrack(ipod, track);
                 }
-                m_playlists = playlists;
-                m_art->setSession(m_session);
-                refreshNow();
-                setState("ready");
-                emit deviceChanged();
+                ipod->playlists = playlists;
+                ipod->state = QStringLiteral("ready");
+                if (ipod == m_current) {
+                    refreshNow();
+                    emit stateChanged();
+                    emit deviceChanged();
+                } else {
+                    emit toast(tr("%1 is plugged in too").arg(ipod->name()));
+                }
+                updateIpodList();
             });
-    connect(session, &Session::openFailed, this, [this](const QString &message) {
-        setState("failed", tr("Couldn't read this iPod's music: %1").arg(message));
+    connect(session, &Session::openFailed, this, [this, number, session](const QString &message) {
+        Ipod *ipod = sessionIpod(number, session);
+        if (!ipod)
+            return;
+        ipod->state = QStringLiteral("failed");
+        ipod->problem = tr("Couldn't read this iPod's music: %1").arg(message);
+        if (ipod == m_current)
+            emit stateChanged();
+        else
+            emit toast(tr("Couldn't read %1's music: %2").arg(ipod->name(), message));
+        updateIpodList();
     });
-    connect(session, &Session::progress, this, [this](int done, int total, const QString &current) {
-        m_addDone = done;
-        m_addTotal = total;
+    connect(session, &Session::progress, this, [this, number, session](int done, int total, const QString &current) {
+        Ipod *ipod = sessionIpod(number, session);
+        if (!ipod)
+            return;
+        ipod->addDone = done;
+        ipod->addTotal = total;
         if (!current.isEmpty())
-            m_addCurrent = current;
+            ipod->addCurrent = current;
         emit progressChanged();
+        updateIpodList();
     });
-    connect(session, &Session::added, this, [this](int job, const QString &source, const Track &track) {
-        m_tracks.insert(track.dbid, track);
-        indexTrack(track);
-        const quint64 playlist = m_jobPlaylist.value(job);
+    connect(session, &Session::added, this, [this, number, session](int job, const QString &source, const Track &track) {
+        Ipod *ipod = sessionIpod(number, session);
+        if (!ipod)
+            return;
+        ipod->tracks.insert(track.dbid, track);
+        indexTrack(ipod, track);
+        const quint64 playlist = ipod->jobPlaylist.value(job);
         if (playlist) {
             // Not an undo step of its own: added to every saved state too, so
             // undoing something else doesn't take the new song back out.
@@ -246,46 +421,62 @@ void Backend::openSession(const IpodMount &mount)
                     if (p.id == playlist)
                         p.tracks.append(track.dbid);
             };
-            append(m_playlists);
-            for (UndoStep &step : m_undo)
+            append(ipod->playlists);
+            for (UndoStep &step : ipod->undo)
                 append(step.playlists);
-            for (UndoStep &step : m_redo)
+            for (UndoStep &step : ipod->redo)
                 append(step.playlists);
-            ++m_generation;
+            ++ipod->generation;
+            ipod->pushPending = true;
             m_push.start();
         }
-        m_tracksUnsaved = true;
-        m_arrived.append(QString::number(track.dbid));
-        m_arrivedTimer.start();
-        addFinished(job, source);
-        scheduleRefresh();
-        emit saveStateChanged();
+        ipod->tracksUnsaved = true;
+        addFinished(ipod, source);
+        if (ipod == m_current) {
+            m_arrived.append(QString::number(track.dbid));
+            m_arrivedTimer.start();
+            scheduleRefresh();
+            emit saveStateChanged();
+        }
     });
-    connect(session, &Session::skipped, this, [this](int job, const QString &source, quint64 existing) {
-        const quint64 playlist = m_jobPlaylist.value(job);
-        if (Playlist *p = playlist ? findPlaylist(playlist) : nullptr) {
+    connect(session, &Session::skipped, this, [this, number, session](int job, const QString &source, quint64 existing) {
+        Ipod *ipod = sessionIpod(number, session);
+        if (!ipod)
+            return;
+        const quint64 playlist = ipod->jobPlaylist.value(job);
+        for (Playlist &p : ipod->playlists) {
             // Already on the iPod: the one there goes in the playlist.
-            if (!p->tracks.contains(existing)) {
-                p->tracks.append(existing);
-                ++m_generation;
+            if (playlist && p.id == playlist && !p.tracks.contains(existing)) {
+                p.tracks.append(existing);
+                ++ipod->generation;
+                ipod->pushPending = true;
                 m_push.start();
-                scheduleRefresh();
+                if (ipod == m_current)
+                    scheduleRefresh();
             }
         }
-        addFinished(job, source);
+        addFinished(ipod, source);
     });
-    connect(session, &Session::addFailed, this, [this](int job, const QString &source, const QString &reason) {
-        qWarning("omapod: %s: %s", qPrintable(source), qPrintable(reason));
-        addFinished(job, source);
-    });
+    connect(session, &Session::addFailed, this,
+            [this, number, session](int, const QString &source, const QString &reason) {
+                Ipod *ipod = sessionIpod(number, session);
+                if (!ipod)
+                    return;
+                qWarning("omapod: %s: %s", qPrintable(source), qPrintable(reason));
+                addFinished(ipod, source);
+            });
     connect(session, &Session::addsFinished, this,
-            [this](int added, int skipped, int failed, const QString &stopReason) {
-                m_addDone = m_addTotal = 0;
-                m_addCurrent.clear();
-                m_pendingBytes = 0;
-                m_estimates.clear();
-                m_jobPlaylist.clear();
+            [this, number, session](int added, int skipped, int failed, const QString &stopReason) {
+                Ipod *ipod = sessionIpod(number, session);
+                if (!ipod)
+                    return;
+                ipod->addDone = ipod->addTotal = 0;
+                ipod->addCurrent.clear();
+                ipod->pendingBytes = 0;
+                ipod->estimates.clear();
+                ipod->jobPlaylist.clear();
                 emit progressChanged();
+                updateIpodList();
                 QStringList parts;
                 if (added)
                     parts << tr("Added %n songs", "", added);
@@ -295,45 +486,71 @@ void Backend::openSession(const IpodMount &mount)
                     parts << tr("%n couldn't be added", "", failed);
                 if (!stopReason.isEmpty())
                     parts.prepend(stopReason);
+                // With more than one iPod, which one it was.
+                if (!parts.isEmpty() && m_ipods.size() > 1)
+                    parts.prepend(ipod->name());
                 if (!parts.isEmpty())
                     emit toast(parts.join(QStringLiteral(" · ")));
             });
-    connect(session, &Session::savingChanged, this, [this](bool saving) {
-        m_saving = saving;
-        emit saveStateChanged();
+    connect(session, &Session::savingChanged, this, [this, number, session](bool saving) {
+        Ipod *ipod = sessionIpod(number, session);
+        if (!ipod)
+            return;
+        ipod->saving = saving;
+        if (ipod == m_current)
+            emit saveStateChanged();
+        updateIpodList();
     });
-    connect(session, &Session::saved, this, [this](int generation) {
-        m_savedGeneration = generation;
-        m_tracksUnsaved = false;
-        m_saveError.clear();
-        emit saveStateChanged();
+    connect(session, &Session::saved, this, [this, number, session](int generation) {
+        Ipod *ipod = sessionIpod(number, session);
+        if (!ipod)
+            return;
+        ipod->savedGeneration = generation;
+        ipod->tracksUnsaved = false;
+        ipod->saveError.clear();
+        if (ipod == m_current)
+            emit saveStateChanged();
+        updateIpodList();
     });
-    connect(session, &Session::saveFailed, this, [this](const QString &message) {
-        const bool fresh = message != m_saveError;
-        m_saveError = message;
-        emit saveStateChanged();
+    connect(session, &Session::saveFailed, this, [this, number, session](const QString &message) {
+        Ipod *ipod = sessionIpod(number, session);
+        if (!ipod)
+            return;
+        const bool fresh = message != ipod->saveError;
+        ipod->saveError = message;
+        if (ipod == m_current)
+            emit saveStateChanged();
+        updateIpodList();
         if (fresh)
-            emit toast(message);
+            emit toast(ipod == m_current ? message : tr("%1: %2").arg(ipod->name(), message));
     });
-    connect(session, &Session::spaceChanged, this, [this](qint64 total, qint64 free) {
-        m_total = total;
-        m_free = free;
-        emit spaceChanged();
+    connect(session, &Session::spaceChanged, this, [this, number, session](qint64 total, qint64 free) {
+        Ipod *ipod = sessionIpod(number, session);
+        if (!ipod)
+            return;
+        ipod->total = total;
+        ipod->free = free;
+        if (ipod == m_current)
+            emit spaceChanged();
+        updateIpodList();
     });
 
-    m_thread->start();
+    ipod->thread->start();
     QMetaObject::invokeMethod(session, &Session::open, Qt::QueuedConnection);
 }
 
-void Backend::closeSession(bool wait, bool reportFailure)
+void Backend::closeSession(Ipod *ipod, bool wait, bool reportFailure, const std::function<void()> &whenClosed)
 {
-    if (!m_session)
+    if (!ipod->session) {
+        if (whenClosed)
+            whenClosed();
         return;
-    m_art->setSession(nullptr);
-    Session *session = m_session;
-    QThread *thread = m_thread;
-    m_session = nullptr;
-    m_thread = nullptr;
+    }
+    m_art->setSession(ipod->number, nullptr);
+    Session *session = ipod->session;
+    QThread *thread = ipod->thread;
+    ipod->session = nullptr;
+    ipod->thread = nullptr;
     session->disconnect(this);
     session->requestCancel();
     if (reportFailure)
@@ -344,96 +561,120 @@ void Backend::closeSession(bool wait, bool reportFailure)
         thread->wait();
         delete session;
         delete thread;
+        if (whenClosed)
+            whenClosed();
     } else {
+        // Connected before the session is asked to close, so its end can't
+        // slip past.
+        if (whenClosed)
+            connect(thread, &QThread::finished, this, whenClosed);
         connect(session, &Session::closed, thread, &QThread::quit);
         connect(thread, &QThread::finished, session, &QObject::deleteLater);
         connect(thread, &QThread::finished, thread, &QObject::deleteLater);
         QMetaObject::invokeMethod(session, &Session::close, Qt::QueuedConnection);
     }
-    m_addDone = m_addTotal = 0;
-    m_pendingBytes = 0;
-    m_estimates.clear();
-    m_jobPlaylist.clear();
-    m_saving = false;
+    ipod->addDone = ipod->addTotal = 0;
+    ipod->pendingBytes = 0;
+    ipod->estimates.clear();
+    ipod->jobPlaylist.clear();
+    ipod->saving = false;
     emit progressChanged();
-    emit saveStateChanged();
-}
-
-void Backend::selectIpod(const QString &mountpoint)
-{
-    m_chosenMount = mountpoint;
-    if (mountpoint == m_mount.mountpoint)
-        return;
-    for (const IpodMount &ipod : m_devices.ipods()) {
-        if (ipod.mountpoint == mountpoint) {
-            m_push.stop();
-            if (m_session)
-                pushPlaylists();
-            openSession(ipod);
-            return;
-        }
-    }
+    if (ipod == m_current)
+        emit saveStateChanged();
 }
 
 void Backend::eject()
 {
-    if (!m_session || m_state != "ready")
+    if (m_current)
+        ejectIpod(m_current->mount.mountpoint);
+}
+
+void Backend::ejectIpod(const QString &mountpoint)
+{
+    Ipod *ipod = find(mountpoint);
+    if (!ipod || (ipod->state != "ready" && ipod->state != "failed"))
         return;
-    const IpodMount mount = m_mount;
-    m_ejectedName = ipodName();
     m_push.stop();
     pushPlaylists();
-    setState("ejecting");
+    ipod->state = QStringLiteral("ejecting");
+    // Another iPod takes the window while this one goes; alone, the window
+    // shows it going.
+    if (ipod == m_current) {
+        if (Ipod *next = nextShown(ipod))
+            setCurrent(next);
+        else
+            emit stateChanged();
+    }
+    updateIpodList();
     // The window stays responsive while the last changes are written; the
     // disk is unmounted once the session has closed.
-    QThread *thread = m_thread;
-    closeSession(false, true);
-    connect(thread, &QThread::finished, this, [this, mount] {
-        m_mount = {};
-        m_device = {};
-        m_tracks.clear();
-        m_searchText.clear();
-        m_playlists.clear();
-        refreshNow();
-        emit deviceChanged();
-        m_devices.eject(mount);
-    });
-    m_ejectedName = ipodName();
+    const IpodMount mount = ipod->mount;
+    closeSession(ipod, false, true, [this, mount] { m_devices.eject(mount); });
+}
+
+void Backend::deviceEjected(const QString &mountpoint, const QString &error)
+{
+    Ipod *ipod = find(mountpoint);
+    const QString name = ipod ? ipod->name() : QFileInfo(mountpoint).fileName();
+    const bool alone = !ipod || nextShown(ipod) == nullptr;
+    if (ipod) {
+        // Still the window's when nothing else is plugged in: it says it's gone.
+        if (error.isEmpty() && alone) {
+            m_state = QStringLiteral("ejected");
+            m_ejectedName = name;
+        }
+        removeIpod(ipod);
+    }
+    if (!error.isEmpty()) {
+        emit toast(tr("Couldn't eject %1: %2").arg(name, error));
+        // Still mounted, so it opens again.
+        devicesChanged();
+        return;
+    }
+    if (alone)
+        emit stateChanged();
+    else
+        emit toast(tr("%1 is safe to unplug").arg(name));
 }
 
 void Backend::finish()
 {
-    if (!m_session)
-        return;
     m_push.stop();
     pushPlaylists();
-    closeSession(true, false);
+    for (const auto &ipod : m_ipods)
+        closeSession(ipod.get(), true, false);
 }
 
 void Backend::renameIpod(const QString &name)
 {
     const QString trimmed = name.trimmed();
-    if (!m_session || trimmed.isEmpty() || trimmed == m_device.name)
+    if (!m_current || !m_current->session || trimmed.isEmpty() || trimmed == m_current->device.name)
         return;
-    m_device.name = trimmed;
-    m_tracksUnsaved = true;
-    QMetaObject::invokeMethod(m_session, [session = m_session, trimmed] { session->rename(trimmed); }, Qt::QueuedConnection);
+    m_current->device.name = trimmed;
+    m_current->tracksUnsaved = true;
+    QMetaObject::invokeMethod(m_current->session, [session = m_current->session, trimmed] { session->rename(trimmed); },
+                              Qt::QueuedConnection);
     emit deviceChanged();
     emit saveStateChanged();
+    updateIpodList();
 }
 
 // ---- adding
 
 void Backend::addMusic()
 {
-    if (m_state == "ready" && m_picker)
+    if (state() == "ready" && m_picker) {
+        m_pickTarget = currentMount();
         m_picker->openMusic();
+    }
 }
 
 void Backend::addFolder()
 {
-    if (m_state == "ready" && m_picker)
+    if (state() == "ready" && m_picker) {
+        m_pickTarget = currentMount();
         m_picker->openFolder();
+    }
 }
 
 void Backend::addUrls(const QList<QUrl> &urls, const QString &playlistId)
@@ -445,68 +686,161 @@ void Backend::addUrls(const QList<QUrl> &urls, const QString &playlistId)
     addPaths(paths, playlistId);
 }
 
-void Backend::addPaths(const QStringList &paths, const QString &playlistId)
+void Backend::addUrlsToIpod(const QString &mount, const QList<QUrl> &urls)
 {
-    if (!m_session || m_state != "ready") {
-        emit toast(tr("Plug in an iPod first"));
+    Ipod *ipod = find(mount);
+    if (!ipod) {
+        emit toast(tr("That iPod is gone"));
         return;
     }
-    if (!m_mount.writable) {
-        emit toast(tr("This iPod is mounted read-only, so nothing can be added."));
-        return;
+    QStringList paths;
+    for (const QUrl &url : urls)
+        if (url.isLocalFile())
+            paths.append(url.toLocalFile());
+    addPathsTo(ipod, paths, {});
+}
+
+void Backend::addPaths(const QStringList &paths, const QString &playlistId)
+{
+    addPathsTo(m_current, paths, playlistId);
+}
+
+bool Backend::canAddTo(const Ipod *ipod)
+{
+    if (!ipod || !ipod->session || ipod->state != "ready") {
+        emit toast(ipod ? tr("%1 isn't ready yet").arg(ipod->name()) : tr("Plug in an iPod first"));
+        return false;
+    }
+    if (!ipod->mount.writable) {
+        emit toast(tr("%1 is mounted read-only, so nothing can be added.").arg(ipod->name()));
+        return false;
     }
     if (!m_missingTool.isEmpty()) {
         emit toast(tr("%1 isn't installed, so music can't be added.").arg(m_missingTool));
-        return;
+        return false;
     }
+    return true;
+}
+
+void Backend::addPathsTo(Ipod *ipod, const QStringList &paths, const QString &playlistId)
+{
+    if (!canAddTo(ipod))
+        return;
     const QStringList files = Media::musicFiles(paths);
     if (files.isEmpty()) {
         emit toast(tr("There's no music there"));
         return;
     }
     const int job = ++m_nextJob;
-    if (!playlistId.isEmpty())
-        m_jobPlaylist.insert(job, playlistId.toULongLong());
+    if (!playlistId.isEmpty() && ipod->device.playlists)
+        ipod->jobPlaylist.insert(job, playlistId.toULongLong());
     for (const QString &file : files) {
         const double estimate = estimateOnIpod(file);
-        m_estimates[file] += estimate;
-        m_pendingBytes += estimate;
+        ipod->estimates[file] += estimate;
+        ipod->pendingBytes += estimate;
     }
-    m_addTotal += files.size();
+    ipod->addTotal += files.size();
     emit progressChanged();
-    QMetaObject::invokeMethod(m_session, [session = m_session, job, files] { session->add(job, files); },
+    updateIpodList();
+    QMetaObject::invokeMethod(ipod->session, [session = ipod->session, job, files] { session->add(job, files); },
                               Qt::QueuedConnection);
 }
 
-void Backend::addFinished(int, const QString &source)
+void Backend::copyToIpod(const QString &mount, const QStringList &ids)
 {
-    const auto it = m_estimates.find(source);
-    if (it != m_estimates.end()) {
-        m_pendingBytes = qMax(0.0, m_pendingBytes - it.value());
-        m_estimates.erase(it);
-        emit progressChanged();
+    Ipod *source = m_current;
+    Ipod *target = find(mount);
+    if (!source || !source->session || target == source || !canAddTo(target))
+        return;
+    QList<quint64> dbids;
+    int others = 0;
+    for (const QString &id : ids) {
+        const auto it = source->tracks.constFind(id.toULongLong());
+        if (it == source->tracks.constEnd())
+            continue;
+        // Podcasts and videos have places of their own on an iPod that
+        // copying doesn't make.
+        if (it->isMusic() || it->isAudiobook())
+            dbids.append(it->dbid);
+        else
+            ++others;
+    }
+    if (dbids.isEmpty()) {
+        if (others)
+            emit toast(tr("Only songs and audiobooks can be copied to another iPod"));
+        return;
+    }
+    // The files and what's known about them come from the source iPod's own
+    // thread, then go to the target's.
+    const int number = target->number;
+    QPointer<Session> from = source->session;
+    QMetaObject::invokeMethod(
+        from,
+        [this, from, dbids, number] {
+            if (!from)
+                return;
+            const QVector<CopySource> sources = from->copySources(dbids);
+            QMetaObject::invokeMethod(this, [this, sources, number] { startCopy(number, sources); },
+                                      Qt::QueuedConnection);
+        },
+        Qt::QueuedConnection);
+    emit toast(tr("Copying %n songs to %1", "", int(dbids.size())).arg(target->name()));
+}
+
+void Backend::startCopy(int number, const QVector<CopySource> &sources)
+{
+    Ipod *ipod = byNumber(number);
+    if (!ipod || !ipod->session || ipod->state != "ready")
+        return;
+    if (sources.isEmpty()) {
+        emit toast(tr("Those songs' files couldn't be found"));
+        return;
+    }
+    const int job = ++m_nextJob;
+    for (const CopySource &source : sources) {
+        const double estimate = estimateOnIpod(source.file);
+        ipod->estimates[source.file] += estimate;
+        ipod->pendingBytes += estimate;
+    }
+    ipod->addTotal += int(sources.size());
+    emit progressChanged();
+    updateIpodList();
+    QMetaObject::invokeMethod(
+        ipod->session, [session = ipod->session, job, sources] { session->addCopies(job, sources); },
+        Qt::QueuedConnection);
+}
+
+void Backend::addFinished(Ipod *ipod, const QString &source)
+{
+    const auto it = ipod->estimates.find(source);
+    if (it != ipod->estimates.end()) {
+        ipod->pendingBytes = qMax(0.0, ipod->pendingBytes - it.value());
+        ipod->estimates.erase(it);
+        if (ipod == m_current)
+            emit progressChanged();
     }
 }
 
 void Backend::cancelAdding()
 {
-    if (!m_session)
+    if (!m_current || !m_current->session)
         return;
-    m_session->requestCancel();
-    QMetaObject::invokeMethod(m_session, &Session::cancelAdds, Qt::QueuedConnection);
+    m_current->session->requestCancel();
+    QMetaObject::invokeMethod(m_current->session, &Session::cancelAdds, Qt::QueuedConnection);
 }
 
 // ---- removing
 
 void Backend::removeFromIpod(const QStringList &ids)
 {
-    if (!m_session || ids.isEmpty())
+    Ipod *ipod = m_current;
+    if (!ipod || !ipod->session || ids.isEmpty())
         return;
     QList<quint64> dbids;
     for (const QString &id : ids) {
         const quint64 dbid = id.toULongLong();
-        if (m_tracks.remove(dbid)) {
-            m_searchText.remove(dbid);
+        if (ipod->tracks.remove(dbid)) {
+            ipod->searchText.remove(dbid);
             dbids.append(dbid);
         }
     }
@@ -517,28 +851,33 @@ void Backend::removeFromIpod(const QStringList &ids)
         for (Playlist &p : lists)
             p.tracks.removeIf([&gone](quint64 dbid) { return gone.contains(dbid); });
     };
-    strip(m_playlists);
-    for (UndoStep &step : m_undo)
+    strip(ipod->playlists);
+    for (UndoStep &step : ipod->undo)
         strip(step.playlists);
-    for (UndoStep &step : m_redo)
+    for (UndoStep &step : ipod->redo)
         strip(step.playlists);
-    ++m_generation;
-    m_tracksUnsaved = true;
-    QMetaObject::invokeMethod(m_session, [session = m_session, dbids] { session->remove(dbids); }, Qt::QueuedConnection);
+    ++ipod->generation;
+    ipod->tracksUnsaved = true;
+    ipod->pushPending = true;
+    QMetaObject::invokeMethod(ipod->session, [session = ipod->session, dbids] { session->remove(dbids); },
+                              Qt::QueuedConnection);
     m_push.start();
     emit toast(tr("Removed %n songs from the iPod", "", dbids.size()));
-    if (m_view == "album" && !std::any_of(m_tracks.begin(), m_tracks.end(),
+    if (m_view == "album" && std::none_of(ipod->tracks.begin(), ipod->tracks.end(),
                                           [this](const Track &t) { return albumKeyOf(t) == m_viewId; }))
         showView("albums");
     scheduleRefresh();
     emit saveStateChanged();
+    updateIpodList();
 }
 
 // ---- playlists
 
 Playlist *Backend::findPlaylist(quint64 id)
 {
-    for (Playlist &playlist : m_playlists)
+    if (!m_current)
+        return nullptr;
+    for (Playlist &playlist : m_current->playlists)
         if (playlist.id == id)
             return &playlist;
     return nullptr;
@@ -546,7 +885,7 @@ Playlist *Backend::findPlaylist(quint64 id)
 
 QString Backend::playlistName(const QString &id) const
 {
-    for (const Playlist &playlist : m_playlists)
+    for (const Playlist &playlist : currentPlaylists())
         if (playlist.id == id.toULongLong())
             return playlist.name;
     return {};
@@ -555,7 +894,7 @@ QString Backend::playlistName(const QString &id) const
 QString Backend::nextPlaylistName() const
 {
     QSet<QString> names;
-    for (const Playlist &playlist : m_playlists)
+    for (const Playlist &playlist : currentPlaylists())
         names.insert(playlist.name);
     const QString base = tr("New Playlist");
     if (!names.contains(base))
@@ -569,20 +908,23 @@ QString Backend::nextPlaylistName() const
 
 void Backend::editPlaylists(const std::function<void(QVector<Playlist> &)> &change)
 {
-    const QVector<Playlist> before = m_playlists;
-    change(m_playlists);
-    if (m_playlists == before)
+    if (!m_current)
         return;
-    m_undo.append({before});
-    if (m_undo.size() > 200)
-        m_undo.removeFirst();
-    m_redo.clear();
+    const QVector<Playlist> before = m_current->playlists;
+    change(m_current->playlists);
+    if (m_current->playlists == before)
+        return;
+    m_current->undo.append({before});
+    if (m_current->undo.size() > 200)
+        m_current->undo.removeFirst();
+    m_current->redo.clear();
     playlistsEdited();
 }
 
 void Backend::playlistsEdited()
 {
-    ++m_generation;
+    ++m_current->generation;
+    m_current->pushPending = true;
     m_push.start();
     if (m_view == "playlist" && !findPlaylist(m_viewId.toULongLong()))
         showView("songs");
@@ -590,23 +932,27 @@ void Backend::playlistsEdited()
     refreshNow();
     emit undoChanged();
     emit saveStateChanged();
+    updateIpodList();
 }
 
 void Backend::pushPlaylists()
 {
-    if (!m_session)
-        return;
-    QMetaObject::invokeMethod(
-        m_session,
-        [session = m_session, playlists = m_playlists, generation = m_generation] {
-            session->setPlaylists(playlists, generation);
-        },
-        Qt::QueuedConnection);
+    for (const auto &ipod : m_ipods) {
+        if (!ipod->pushPending || !ipod->session)
+            continue;
+        ipod->pushPending = false;
+        QMetaObject::invokeMethod(
+            ipod->session,
+            [session = ipod->session, playlists = ipod->playlists, generation = ipod->generation] {
+                session->setPlaylists(playlists, generation);
+            },
+            Qt::QueuedConnection);
+    }
 }
 
 QString Backend::createPlaylist(const QString &name, const QStringList &ids)
 {
-    if (!m_session)
+    if (!m_current || !m_current->session || !m_current->device.playlists)
         return {};
     quint64 id = 0;
     while (!id || findPlaylist(id))
@@ -616,7 +962,7 @@ QString Backend::createPlaylist(const QString &name, const QStringList &ids)
     playlist.name = name.trimmed().isEmpty() ? nextPlaylistName() : name.trimmed();
     for (const QString &song : ids) {
         const quint64 dbid = song.toULongLong();
-        if (m_tracks.contains(dbid))
+        if (m_current->tracks.contains(dbid))
             playlist.tracks.append(dbid);
     }
     editPlaylists([&playlist](QVector<Playlist> &lists) { lists.append(playlist); });
@@ -656,7 +1002,7 @@ void Backend::addToPlaylist(const QString &id, const QStringList &ids)
             name = p.name;
             for (const QString &song : ids) {
                 const quint64 dbid = song.toULongLong();
-                if (m_tracks.contains(dbid) && !p.tracks.contains(dbid)) {
+                if (m_current->tracks.contains(dbid) && !p.tracks.contains(dbid)) {
                     p.tracks.append(dbid);
                     ++added;
                 }
@@ -767,19 +1113,19 @@ void Backend::movePlaylist(int from, int to)
 
 void Backend::undo()
 {
-    if (m_undo.isEmpty())
+    if (!m_current || m_current->undo.isEmpty())
         return;
-    m_redo.append({m_playlists});
-    m_playlists = m_undo.takeLast().playlists;
+    m_current->redo.append({m_current->playlists});
+    m_current->playlists = m_current->undo.takeLast().playlists;
     playlistsEdited();
 }
 
 void Backend::redo()
 {
-    if (m_redo.isEmpty())
+    if (!m_current || m_current->redo.isEmpty())
         return;
-    m_undo.append({m_playlists});
-    m_playlists = m_redo.takeLast().playlists;
+    m_current->undo.append({m_current->playlists});
+    m_current->playlists = m_current->redo.takeLast().playlists;
     playlistsEdited();
 }
 
@@ -824,7 +1170,7 @@ QString Backend::viewArt() const
     if (m_view != "album")
         return {};
     const quint64 art = m_albums.album(m_viewId).art;
-    return art ? QString::number(art) : QString();
+    return art ? m_albums.artPrefix() + QString::number(art) : QString();
 }
 
 int Backend::viewYear() const
@@ -832,19 +1178,22 @@ int Backend::viewYear() const
     return m_view == "album" ? m_albums.album(m_viewId).year : 0;
 }
 
-void Backend::indexTrack(const Track &t)
+void Backend::indexTrack(Ipod *ipod, const Track &t)
 {
-    m_searchText.insert(t.dbid, folded(QStringList{t.title, t.artist, t.album, t.albumArtist, t.genre, t.composer}
-                                           .join(QChar(0x1f))));
+    ipod->searchText.insert(t.dbid, Order::folded(QStringList{t.title, t.artist, t.album, t.albumArtist, t.genre,
+                                                              t.composer}
+                                                      .join(QChar(0x1f))));
 }
 
 bool Backend::matches(const Track &track) const
 {
     if (m_query.trimmed().isEmpty())
         return true;
-    const QString text = m_searchText.value(track.dbid);
+    if (!m_current)
+        return false;
+    const QString text = m_current->searchText.value(track.dbid);
     static const QRegularExpression space(R"(\s+)");
-    for (const QString &word : folded(m_query).split(space, Qt::SkipEmptyParts))
+    for (const QString &word : Order::folded(m_query).split(space, Qt::SkipEmptyParts))
         if (!text.contains(word))
             return false;
     return true;
@@ -858,14 +1207,15 @@ void Backend::scheduleRefresh()
 
 QVector<quint64> Backend::viewRows() const
 {
+    const QHash<quint64, Track> &tracks = currentTracks();
     QVector<quint64> rows;
     if (m_view == "playlist") {
-        for (const Playlist &p : m_playlists) {
+        for (const Playlist &p : currentPlaylists()) {
             if (p.id != m_viewId.toULongLong())
                 continue;
             for (const quint64 dbid : p.tracks) {
-                const auto it = m_tracks.constFind(dbid);
-                if (it != m_tracks.constEnd() && matches(*it))
+                const auto it = tracks.constFind(dbid);
+                if (it != tracks.constEnd() && matches(*it))
                     rows.append(dbid);
             }
         }
@@ -875,7 +1225,7 @@ QVector<quint64> Backend::viewRows() const
         return rows;
 
     QVector<std::pair<QString, quint64>> keyed;
-    for (const Track &t : m_tracks) {
+    for (const Track &t : tracks) {
         bool wanted = false;
         if (m_view == "songs")
             wanted = t.isMusic();
@@ -888,7 +1238,7 @@ QVector<quint64> Backend::viewRows() const
         else if (m_view == "album")
             wanted = t.isMusic() && albumKeyOf(t) == m_viewId;
         if (wanted && matches(t))
-            keyed.append({songSortKey(t), t.dbid});
+            keyed.append({Order::songKey(t), t.dbid});
     }
     std::sort(keyed.begin(), keyed.end());
     rows.reserve(keyed.size());
@@ -900,9 +1250,9 @@ QVector<quint64> Backend::viewRows() const
 QStringList Backend::albumSongIds(const QString &key) const
 {
     QVector<std::pair<QString, quint64>> keyed;
-    for (const Track &t : m_tracks) {
+    for (const Track &t : currentTracks()) {
         if (t.isMusic() && albumKeyOf(t) == key)
-            keyed.append({songSortKey(t), t.dbid});
+            keyed.append({Order::songKey(t), t.dbid});
     }
     std::sort(keyed.begin(), keyed.end());
     QStringList ids;
@@ -918,7 +1268,7 @@ QVector<Album> Backend::albumList() const
     QHash<QString, QString> sortKeys;
     QHash<QString, std::pair<QString, quint64>> firstArt;
     QSet<QString> matching;
-    for (const Track &t : m_tracks) {
+    for (const Track &t : currentTracks()) {
         if (!t.isMusic())
             continue;
         const QString key = albumKeyOf(t);
@@ -927,13 +1277,13 @@ QVector<Album> Backend::albumList() const
             album.key = key;
             album.title = t.album;
             album.artist = t.albumOwner();
-            sortKeys.insert(key, artistSortKey(t.sortAlbumArtist.isEmpty() ? t.albumOwner() : t.sortAlbumArtist));
+            sortKeys.insert(key, Order::artistKey(t.sortAlbumArtist.isEmpty() ? t.albumOwner() : t.sortAlbumArtist));
         }
         album.year = qMax(album.year, t.year);
         album.count += 1;
         album.lengthMs += t.lengthMs;
         if (t.hasArtwork) {
-            const QString order = songSortKey(t);
+            const QString order = Order::songKey(t);
             auto it = firstArt.find(key);
             if (it == firstArt.end() || order < it->first)
                 firstArt.insert(key, {order, t.dbid});
@@ -955,7 +1305,7 @@ QVector<Album> Backend::albumList() const
             return ka < kb;
         if (a.year != b.year)
             return a.year < b.year;
-        return folded(a.title) < folded(b.title);
+        return Order::folded(a.title) < Order::folded(b.title);
     });
     return out;
 }
@@ -967,7 +1317,7 @@ void Backend::refreshNow()
         m_counts[i] = m_bytes[i] = 0;
     // Counted whatever the search, so the sidebar says what's on the iPod.
     QSet<QString> albumKeys;
-    for (const Track &t : m_tracks) {
+    for (const Track &t : currentTracks()) {
         const int kind = t.isAudiobook() ? 1 : t.isPodcast() ? 2 : t.isVideo() ? 3 : 0;
         ++m_counts[kind];
         m_bytes[kind] += t.size;
@@ -995,7 +1345,9 @@ QVariantList Backend::usage() const
                                {"count", m_counts[i]}});
         known += m_bytes[i];
     }
-    const qint64 used = qMax<qint64>(0, m_total - m_free);
+    const qint64 total = m_current ? m_current->total : 0;
+    const qint64 free = m_current ? m_current->free : 0;
+    const qint64 used = qMax<qint64>(0, total - free);
     out.append(QVariantMap{{"kind", QStringLiteral("other")},
                            {"bytes", static_cast<double>(qMax<qint64>(0, used - known))},
                            {"count", 0}});

@@ -12,15 +12,16 @@ class QProcess;
 
 struct IpodMount {
     QString mountpoint;
-    QString device;  // The partition, /dev/sdb2; empty for a folder.
+    QString device;  // The partition, /dev/sdb2 (a shuffle's whole disk, /dev/sdb); empty for a folder.
     QString id;      // Serial number, or a stand-in made from the mount.
     QString label;
+    int usbProduct = 0;  // Apple's USB product id; 0 for a folder.
     bool writable = true;
 
     bool operator==(const IpodMount &other) const
     {
         return mountpoint == other.mountpoint && device == other.device && id == other.id
-               && writable == other.writable;
+               && usbProduct == other.usbProduct && writable == other.writable;
     }
 };
 
@@ -45,6 +46,19 @@ public:
     static QString ipodId(const QString &mountpoint);
     static QVector<IpodMount> parseMountinfo(const QByteArray &mountinfo);
     static QString unescape(const QString &field);
+    // The USB product id of the Apple device a disk or partition is on, from
+    // sysfs; 0 when it isn't one.
+    static int usbProduct(const QString &device, const QString &sysfs = QStringLiteral("/sys"));
+    // The iPod disks and partitions plugged in, from `lsblk -J -l -o
+    // PATH,PKNAME,TYPE,FSTYPE,LABEL,MOUNTPOINT,MODEL,VENDOR`: a path and its
+    // label, and whether it's mounted. Most iPods have a partition; a shuffle
+    // has its file system on the whole disk.
+    struct BlockDevice {
+        QString path;
+        QString label;
+        bool mounted = false;
+    };
+    static QVector<BlockDevice> parseBlockDevices(const QByteArray &json);
 
 public slots:
     void rescan();

@@ -9,6 +9,8 @@
 #include <QVariantList>
 #include <QVector>
 #include <functional>
+#include <memory>
+#include <vector>
 
 #include "devices.h"
 #include "models.h"
@@ -17,11 +19,14 @@
 class ArtProvider;
 class FilePicker;
 class Session;
+struct CopySource;
 
-// What the window shows and does: the plugged-in iPod, its songs, albums and
-// playlists, and the actions on them. The iPod's database itself is the
-// session's, on its own thread; this keeps a copy to show, and is where
-// playlists are edited (and undone), so editing never waits on the iPod.
+// What the window shows and does: the plugged-in iPods, the songs, albums and
+// playlists of the one shown, and the actions on them. Every iPod plugged in
+// is open at once, each database its own session's, on its own thread; this
+// keeps a copy of each to show, and is where playlists are edited (and
+// undone), so editing never waits on an iPod. Songs can be added to any of
+// them, and copied from the one shown to another.
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
@@ -32,7 +37,9 @@ class Backend : public QObject {
     Q_PROPERTY(QString ipodModel READ ipodModel NOTIFY deviceChanged)
     Q_PROPERTY(bool writable READ writable NOTIFY deviceChanged)
     Q_PROPERTY(bool artwork READ artwork NOTIFY deviceChanged)
-    Q_PROPERTY(QVariantList ipods READ ipods NOTIFY ipodsChanged)
+    Q_PROPERTY(bool shuffle READ shuffle NOTIFY deviceChanged)
+    Q_PROPERTY(bool playlistsSupported READ playlistsSupported NOTIFY deviceChanged)
+    Q_PROPERTY(IpodModel *ipods READ ipods CONSTANT)
     Q_PROPERTY(QString currentMount READ currentMount NOTIFY deviceChanged)
     Q_PROPERTY(double capacity READ capacity NOTIFY spaceChanged)
     Q_PROPERTY(double freeSpace READ freeSpace NOTIFY spaceChanged)
@@ -57,6 +64,9 @@ class Backend : public QObject {
     Q_PROPERTY(int addDone READ addDone NOTIFY progressChanged)
     Q_PROPERTY(int addTotal READ addTotal NOTIFY progressChanged)
     Q_PROPERTY(QString addCurrent READ addCurrent NOTIFY progressChanged)
+    Q_PROPERTY(bool anyAdding READ anyAdding NOTIFY progressChanged)
+    Q_PROPERTY(int allAddDone READ allAddDone NOTIFY progressChanged)
+    Q_PROPERTY(int allAddTotal READ allAddTotal NOTIFY progressChanged)
     Q_PROPERTY(bool saving READ saving NOTIFY saveStateChanged)
     Q_PROPERTY(bool unsaved READ unsaved NOTIFY saveStateChanged)
     Q_PROPERTY(QString saveError READ saveError NOTIFY saveStateChanged)
@@ -73,20 +83,22 @@ public:
     void setFolders(const QString &dataDirectory, const QString &cacheDirectory);
     DeviceWatcher *devices() { return &m_devices; }
 
-    QString state() const { return m_state; }
-    QString problem() const { return m_problem; }
+    QString state() const;
+    QString problem() const;
     QString mounting() const { return m_mounting; }
-    QString ejectedName() const { return m_ejectedName; }
-    QString ipodName() const { return m_device.name.isEmpty() ? QStringLiteral("iPod") : m_device.name; }
+    QString ejectedName() const;
+    QString ipodName() const;
     QString ipodModel() const;
-    bool writable() const { return m_mount.writable; }
-    bool artwork() const { return m_device.artwork; }
-    QVariantList ipods() const;
-    QString currentMount() const { return m_mount.mountpoint; }
-    double capacity() const { return static_cast<double>(m_total); }
-    double freeSpace() const { return static_cast<double>(m_free); }
+    bool writable() const { return m_current && m_current->mount.writable; }
+    bool artwork() const { return m_current && m_current->device.artwork; }
+    bool shuffle() const { return m_current && m_current->device.shuffle; }
+    bool playlistsSupported() const { return !m_current || m_current->device.playlists; }
+    IpodModel *ipods() { return &m_ipodModel; }
+    QString currentMount() const { return m_current ? m_current->mount.mountpoint : QString(); }
+    double capacity() const { return m_current ? static_cast<double>(m_current->total) : 0; }
+    double freeSpace() const { return m_current ? static_cast<double>(m_current->free) : 0; }
     QVariantList usage() const;
-    double pendingBytes() const { return m_pendingBytes; }
+    double pendingBytes() const { return m_current ? m_current->pendingBytes : 0; }
     int songCount() const { return m_counts[0]; }
     int albumCount() const { return m_albumCount; }
     int audiobookCount() const { return m_counts[1]; }
@@ -103,26 +115,34 @@ public:
     int viewYear() const;
     QString query() const { return m_query; }
     void setQuery(const QString &query);
-    bool adding() const { return m_addTotal > 0; }
-    int addDone() const { return m_addDone; }
-    int addTotal() const { return m_addTotal; }
-    QString addCurrent() const { return m_addCurrent; }
-    bool saving() const { return m_saving; }
-    bool unsaved() const { return m_generation != m_savedGeneration || m_tracksUnsaved; }
-    QString saveError() const { return m_saveError; }
-    bool canUndo() const { return !m_undo.isEmpty(); }
-    bool canRedo() const { return !m_redo.isEmpty(); }
+    bool adding() const { return m_current && m_current->adding(); }
+    int addDone() const { return m_current ? m_current->addDone : 0; }
+    int addTotal() const { return m_current ? m_current->addTotal : 0; }
+    QString addCurrent() const { return m_current ? m_current->addCurrent : QString(); }
+    bool anyAdding() const;
+    int allAddDone() const;
+    int allAddTotal() const;
+    bool saving() const { return m_current && m_current->saving; }
+    bool unsaved() const { return m_current && m_current->unsaved(); }
+    QString saveError() const { return m_current ? m_current->saveError : QString(); }
+    bool canUndo() const { return m_current && !m_current->undo.isEmpty(); }
+    bool canRedo() const { return m_current && !m_current->redo.isEmpty(); }
     QString missingTool() const { return m_missingTool; }
 
-    // For tests and agents: the playlists as the window has them.
-    QVector<Playlist> playlistData() const { return m_playlists; }
-    const QHash<quint64, Track> &trackData() const { return m_tracks; }
+    // For tests and agents: the shown iPod's playlists and songs as the
+    // window has them.
+    QVector<Playlist> playlistData() const { return currentPlaylists(); }
+    const QHash<quint64, Track> &trackData() const { return currentTracks(); }
 
     Q_INVOKABLE void showView(const QString &view, const QString &id = {});
     Q_INVOKABLE void addMusic();
     Q_INVOKABLE void addFolder();
     Q_INVOKABLE void addUrls(const QList<QUrl> &urls, const QString &playlistId = {});
     Q_INVOKABLE void addPaths(const QStringList &paths, const QString &playlistId = {});
+    // Music dropped on another iPod in the list goes onto that one.
+    Q_INVOKABLE void addUrlsToIpod(const QString &mount, const QList<QUrl> &urls);
+    // Songs of the shown iPod, copied onto another one.
+    Q_INVOKABLE void copyToIpod(const QString &mount, const QStringList &ids);
     Q_INVOKABLE void cancelAdding();
     Q_INVOKABLE void removeFromIpod(const QStringList &ids);
     Q_INVOKABLE QString createPlaylist(const QString &name, const QStringList &ids = {});
@@ -139,9 +159,13 @@ public:
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
     Q_INVOKABLE void renameIpod(const QString &name);
+    // Ejects the iPod shown; another plugged-in one takes its place.
     Q_INVOKABLE void eject();
-    Q_INVOKABLE void selectIpod(const QString &mountpoint);
-    // Writes what's left and closes the iPod, waiting for it.
+    Q_INVOKABLE void ejectIpod(const QString &mount);
+    Q_INVOKABLE void selectIpod(const QString &mount);
+    // The next (or, with -1, the previous) iPod in the list.
+    Q_INVOKABLE void nextIpod(int step = 1);
+    // Writes what's left and closes every iPod, waiting for them.
     Q_INVOKABLE void finish();
 
     Q_INVOKABLE QString formatSize(double bytes) const;
@@ -151,7 +175,6 @@ public:
 signals:
     void stateChanged();
     void deviceChanged();
-    void ipodsChanged();
     void spaceChanged();
     void libraryChanged();
     void viewChanged();
@@ -165,21 +188,80 @@ signals:
     void arrived(const QStringList &ids);
 
 private:
+    struct UndoStep {
+        QVector<Playlist> playlists;
+    };
+
+    // One plugged-in iPod: its session, on its own thread, and the window's
+    // copy of what's on it.
+    struct Ipod {
+        IpodMount mount;
+        int number = 0;  // Names its session and artwork; never reused.
+        QString state = QStringLiteral("opening");  // opening, ready, failed, ejecting
+        QString problem;
+        DeviceInfo device;
+        qint64 total = 0;
+        qint64 free = 0;
+        QThread *thread = nullptr;
+        QPointer<Session> session;
+
+        QHash<quint64, Track> tracks;
+        QHash<quint64, QString> searchText;
+        QVector<Playlist> playlists;
+        QVector<UndoStep> undo;
+        QVector<UndoStep> redo;
+        int generation = 0;
+        int savedGeneration = 0;
+        bool tracksUnsaved = false;
+        bool saving = false;
+        bool pushPending = false;
+        QString saveError;
+
+        QHash<int, quint64> jobPlaylist;
+        QHash<QString, double> estimates;
+        double pendingBytes = 0;
+        int addDone = 0;
+        int addTotal = 0;
+        QString addCurrent;
+
+        // Where the window was on this iPod, for coming back to it.
+        QString view = QStringLiteral("songs");
+        QString viewId;
+
+        QString name() const;
+        bool unsaved() const { return generation != savedGeneration || tracksUnsaved; }
+        bool adding() const { return addTotal > 0; }
+        QString artPrefix() const { return QString::number(number) + QLatin1Char('-'); }
+    };
+
     void devicesChanged();
-    void openSession(const IpodMount &mount);
-    void closeSession(bool wait, bool reportFailure);
-    void setState(const QString &state, const QString &problem = {});
+    void deviceEjected(const QString &mountpoint, const QString &error);
+    Ipod *find(const QString &mountpoint) const;
+    Ipod *byNumber(int number) const;
+    Ipod *sessionIpod(int number, const Session *session) const;
+    void removeIpod(Ipod *ipod);
+    Ipod *nextShown(const Ipod *leaving) const;
+    void setCurrent(Ipod *ipod);
+    void openSession(Ipod *ipod);
+    void closeSession(Ipod *ipod, bool wait, bool reportFailure, const std::function<void()> &whenClosed = {});
+    void updateIpodList();
+    bool canAddTo(const Ipod *ipod);
+    void addPathsTo(Ipod *ipod, const QStringList &paths, const QString &playlistId);
+    void startCopy(int number, const QVector<CopySource> &sources);
     void editPlaylists(const std::function<void(QVector<Playlist> &)> &change);
     void playlistsEdited();
     void pushPlaylists();
     void scheduleRefresh();
     void refreshNow();
+    const QHash<quint64, Track> &currentTracks() const { return m_current ? m_current->tracks : m_noTracks; }
+    const QVector<Playlist> &currentPlaylists() const { return m_current ? m_current->playlists : m_noPlaylists; }
     QVector<quint64> viewRows() const;
     QVector<Album> albumList() const;
     bool matches(const Track &track) const;
-    void indexTrack(const Track &track);
+    static void indexTrack(Ipod *ipod, const Track &track);
     Playlist *findPlaylist(quint64 id);
-    void addFinished(int job, const QString &source);
+    void addFinished(Ipod *ipod, const QString &source);
+    static QString modelText(const DeviceInfo &device);
 
     FilePicker *m_picker;
     ArtProvider *m_art;
@@ -188,21 +270,20 @@ private:
     QString m_cacheDirectory;
     QString m_missingTool;
 
+    // With no iPod shown: waiting for one, or the last one just ejected.
     QString m_state = QStringLiteral("waiting");
     QString m_problem;
     QString m_mounting;
     QString m_ejectedName;
-    IpodMount m_mount;
-    QString m_chosenMount;
-    DeviceInfo m_device;
-    qint64 m_total = 0;
-    qint64 m_free = 0;
-    QThread *m_thread = nullptr;
-    QPointer<Session> m_session;
 
-    QHash<quint64, Track> m_tracks;
-    QHash<quint64, QString> m_searchText;
-    QVector<Playlist> m_playlists;
+    std::vector<std::unique_ptr<Ipod>> m_ipods;
+    Ipod *m_current = nullptr;
+    int m_nextNumber = 0;
+    QString m_pickTarget;
+    IpodModel m_ipodModel;
+
+    const QHash<quint64, Track> m_noTracks;
+    const QVector<Playlist> m_noPlaylists;
     int m_counts[4] = {0, 0, 0, 0};
     int m_albumCount = 0;
     qint64 m_bytes[4] = {0, 0, 0, 0};
@@ -214,26 +295,9 @@ private:
     QString m_viewId;
     QString m_query;
     QTimer m_refresh;
-
-    struct UndoStep {
-        QVector<Playlist> playlists;
-    };
-    QVector<UndoStep> m_undo;
-    QVector<UndoStep> m_redo;
-    int m_generation = 0;
-    int m_savedGeneration = 0;
-    bool m_tracksUnsaved = false;
-    bool m_saving = false;
-    QString m_saveError;
     QTimer m_push;
 
     int m_nextJob = 0;
-    QHash<int, quint64> m_jobPlaylist;
-    QHash<QString, double> m_estimates;
-    double m_pendingBytes = 0;
-    int m_addDone = 0;
-    int m_addTotal = 0;
-    QString m_addCurrent;
     QStringList m_arrived;
     QTimer m_arrivedTimer;
 };

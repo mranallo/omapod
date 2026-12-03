@@ -80,6 +80,33 @@ private slots:
         QVERIFY(!Media::plan("x.txt", Media::Probe(), &plan, &error));
     }
 
+    void earlyShufflesGetNoLossless()
+    {
+        Media::Plan plan;
+        QString error;
+        Media::Probe alac;
+        alac.ok = true;
+        alac.codec = "alac";
+        alac.bits = 16;
+        alac.sampleRate = 44100;
+        QVERIFY(Media::plan("x.m4a", alac, &plan, &error));
+        QCOMPARE(int(plan.mode), int(Media::Mode::Copy));
+        QVERIFY(Media::plan("x.m4a", alac, &plan, &error, false));
+        QCOMPARE(int(plan.mode), int(Media::Mode::Convert));
+        QCOMPARE(plan.fileType, QString("AAC audio file"));
+
+        Media::Probe aiff = alac;
+        aiff.codec = "pcm_s16be";
+        QVERIFY(Media::plan("x.aiff", aiff, &plan, &error));
+        QCOMPARE(int(plan.mode), int(Media::Mode::Copy));
+        QVERIFY(Media::plan("x.aiff", aiff, &plan, &error, false));
+        QCOMPARE(int(plan.mode), int(Media::Mode::Convert));
+
+        // What a shuffle does play goes on as it is.
+        QVERIFY(Media::plan(m_mp3, Media::probe(m_mp3), &plan, &error, false));
+        QCOMPARE(int(plan.mode), int(Media::Mode::Copy));
+    }
+
     void musicFilesWalksFolders()
     {
         const QStringList files = Media::musicFiles({m_music.path()});
@@ -150,6 +177,79 @@ private slots:
         QCOMPARE(lists.size(), 1);
         QCOMPARE(lists[0].name, QString("Gym Mix"));
         QVERIFY(lists[0].tracks.isEmpty());
+    }
+
+    void shuffleGetsItsSongListRight()
+    {
+        QTemporaryDir ipod;
+        QString error, warning;
+        QVERIFY2(IpodDb::initialize(ipod.path(), "MA546", "Purple", &error), qPrintable(error));
+        // A real shuffle has no SysInfo: only its USB id says what it is.
+        const QString sysinfo = ipod.filePath("iPod_Control/Device/SysInfo");
+        QFile::remove(sysinfo);
+        {
+            IpodDb unknown;
+            QVERIFY(unknown.open(ipod.path(), &error));
+            QVERIFY(!unknown.device().shuffle);
+        }
+
+        IpodDb db;
+        QVERIFY2(db.open(ipod.path(), &error, 0x1301), qPrintable(error));
+        const DeviceInfo device = db.device();
+        QVERIFY(device.shuffle);
+        QVERIFY(!device.playlists);
+        QVERIFY(!device.lossless);
+        QVERIFY(!device.artwork);
+        // The model nearest its size: a temporary folder is on a big disk.
+        QCOMPARE(device.capacityGb, 2.0);
+
+        // Added out of order: the shuffle plays them by artist, album and track.
+        Track second = Media::describe(m_mp3, Media::probe(m_mp3));
+        second.title = "Second";
+        second.trackNumber = 2;
+        second.fileType = "MPEG audio file";
+        Track first = second;
+        first.title = "First";
+        first.trackNumber = 1;
+        Track other = second;
+        other.title = "Elsewhere";
+        other.artist = "Another Band";
+        other.trackNumber = 9;
+        Track book = Media::describe(m_m4b, Media::probe(m_m4b));
+        book.fileType = "AAC audio file";
+        const Track b = db.addTrack(book, m_m4b, {}, &error, &warning);
+        QVERIFY2(b.dbid, qPrintable(error));
+        QVERIFY(db.addTrack(second, m_mp3, {}, &error, &warning).dbid);
+        QVERIFY(db.addTrack(other, m_mp3, {}, &error, &warning).dbid);
+        QVERIFY(db.addTrack(first, m_mp3, {}, &error, &warning).dbid);
+        QVERIFY2(db.write(&error), qPrintable(error));
+
+        QFile file(ipod.filePath("iPod_Control/iTunes/iTunesSD"));
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray sd = file.readAll();
+        QCOMPARE(sd.size(), 18 + 4 * 558);
+        QCOMPARE(int(uchar(sd[2])), 4);
+        QStringList order;
+        QList<int> playsWhenShuffling, volume;
+        for (int i = 0; i < 4; ++i) {
+            const QByteArray entry = sd.mid(18 + i * 558, 558);
+            const QString path = QString::fromUtf16(reinterpret_cast<const char16_t *>(entry.constData() + 0x21), 261)
+                                     .section(QChar(0), 0, 0);
+            for (const Track &t : db.tracks())
+                if (db.trackFile(t.dbid).endsWith(path.mid(1)))
+                    order << t.title;
+            playsWhenShuffling << int(entry[0x22b]);
+            volume << int(entry[0x1a]);
+        }
+        QCOMPARE(order, (QStringList{"Elsewhere", "Chapter One", "First", "Second"}));
+        // Songs play in shuffle mode; the audiobook doesn't, as iTunes has it.
+        QCOMPARE(playsWhenShuffling, (QList<int>{1, 0, 1, 1}));
+        QCOMPARE(volume, (QList<int>{0, 0, 0, 0}));
+        // What it is was saved where every program that uses libgpod looks.
+        IpodDb again;
+        QVERIFY(again.open(ipod.path(), &error));
+        QVERIFY(again.device().shuffle);
+        QVERIFY(QFileInfo::exists(sysinfo));
     }
 
     // ---- the session, on its own thread
@@ -313,6 +413,80 @@ private slots:
         QCOMPARE(backend.trackData().value(ids.first().toULongLong()).artist, QString("Another Band"));
     }
 
+    void backendShowsEveryIpodAndCopiesBetweenThem()
+    {
+        QTemporaryDir classic, shuffle, data;
+        QString error, warning;
+        QVERIFY(IpodDb::initialize(classic.path(), "MA146", "Classic", &error));
+        QVERIFY(IpodDb::initialize(shuffle.path(), "MA546", "Shuffle", &error));
+        {
+            IpodDb db;
+            QVERIFY(db.open(classic.path(), &error));
+            QVERIFY(db.addTrack(Media::describe(m_mp3, Media::probe(m_mp3)), m_mp3, {}, &error, &warning).dbid);
+            Track renamed = Media::describe(m_mp3, Media::probe(m_mp3));
+            renamed.title = "Known Only Here";
+            QVERIFY(db.addTrack(renamed, m_mp3, {}, &error, &warning).dbid);
+            QVERIFY(db.write(&error));
+        }
+
+        auto *art = new ArtProvider();
+        Backend backend(nullptr, art);
+        backend.setFolders(data.filePath("data"), data.filePath("cache"));
+        backend.devices()->setExtraMounts({classic.path(), shuffle.path()}, true);
+        backend.devices()->rescan();
+        QTRY_COMPARE(backend.ipods()->count(), 2);
+        QTRY_COMPARE(backend.state(), QString("ready"));
+        QCOMPARE(backend.ipodName(), QString("Classic"));
+        QCOMPARE(backend.songCount(), 2);
+        QVERIFY(backend.playlistsSupported());
+
+        // Each iPod keeps its own undo.
+        QVERIFY(!backend.createPlaylist("Mine").isEmpty());
+        QVERIFY(backend.canUndo());
+
+        backend.selectIpod(shuffle.path());
+        QTRY_COMPARE(backend.state(), QString("ready"));
+        QCOMPARE(backend.ipodName(), QString("Shuffle"));
+        QVERIFY(backend.shuffle());
+        QVERIFY(!backend.playlistsSupported());
+        QCOMPARE(backend.songCount(), 0);
+        QVERIFY(!backend.canUndo());
+        QVERIFY(backend.createPlaylist("Nope").isEmpty());
+
+        backend.nextIpod();
+        QCOMPARE(backend.ipodName(), QString("Classic"));
+        QVERIFY(backend.canUndo());
+        QCOMPARE(backend.playlists()->count(), 1);
+
+        // Copied across, with what the classic's database knows about them.
+        QStringList ids;
+        for (const Track &t : backend.trackData())
+            ids << QString::number(t.dbid);
+        backend.copyToIpod(shuffle.path(), ids);
+        QTRY_VERIFY_WITH_TIMEOUT(backend.anyAdding(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.anyAdding(), 30000);
+        backend.selectIpod(shuffle.path());
+        QTRY_COMPARE(backend.songCount(), 2);
+        QStringList titles;
+        for (const Track &t : backend.trackData())
+            titles << t.title;
+        titles.sort();
+        QCOMPARE(titles, (QStringList{"First Light", "Known Only Here"}));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.unsaved(), 10000);
+
+        // Ejecting the one shown turns the window to the other.
+        backend.eject();
+        QTRY_COMPARE(backend.ipods()->count(), 1);
+        QCOMPARE(backend.state(), QString("ready"));
+        QCOMPARE(backend.ipodName(), QString("Classic"));
+
+        backend.finish();
+        IpodDb db;
+        QVERIFY(db.open(shuffle.path(), &error));
+        QCOMPARE(db.tracks().size(), 2);
+        QVERIFY(QFileInfo(shuffle.filePath("iPod_Control/iTunes/iTunesSD")).size() == 18 + 2 * 558);
+    }
+
     // ---- the list model's diffing
 
     void keyedModelMovesRatherThanResets()
@@ -388,6 +562,46 @@ private slots:
         QCOMPARE(DeviceWatcher::ipodId(dir.path()), QString("8K1234ABCD"));
         QTemporaryDir empty;
         QVERIFY(DeviceWatcher::ipodId(empty.path()).startsWith("mount-"));
+    }
+
+    void usbProductComesFromSysfs()
+    {
+        QTemporaryDir sys;
+        QDir root(sys.path());
+        const QString usb = "devices/pci0000:00/usb3/3-1";
+        QVERIFY(root.mkpath(usb + "/3-1:1.0/host0/target0:0:0/0:0:0:0/block/sdz"));
+        QVERIFY(root.mkpath("class/block"));
+        write(sys.filePath(usb + "/idVendor"), "05ac\n");
+        write(sys.filePath(usb + "/idProduct"), "1301\n");
+        QVERIFY(QFile::link(sys.filePath(usb + "/3-1:1.0/host0/target0:0:0/0:0:0:0/block/sdz"),
+                            sys.filePath("class/block/sdz")));
+        QCOMPARE(DeviceWatcher::usbProduct("/dev/sdz", sys.path()), 0x1301);
+        QCOMPARE(DeviceWatcher::usbProduct("/dev/sdy", sys.path()), 0);
+        write(sys.filePath(usb + "/idVendor"), "0781\n");
+        QCOMPARE(DeviceWatcher::usbProduct("/dev/sdz", sys.path()), 0);
+    }
+
+    void blockDevicesFindWholeDiskShuffles()
+    {
+        const QByteArray json = R"({"blockdevices": [
+            {"path": "/dev/sda", "pkname": null, "type": "disk", "fstype": "vfat", "label": "PURPLE IPOD",
+             "mountpoint": null, "model": "iPod", "vendor": "Apple   "},
+            {"path": "/dev/sdb", "pkname": null, "type": "disk", "fstype": null, "label": null,
+             "mountpoint": null, "model": "iPod", "vendor": "Apple   "},
+            {"path": "/dev/sdb1", "pkname": "sdb", "type": "part", "fstype": null, "label": null,
+             "mountpoint": null, "model": null, "vendor": null},
+            {"path": "/dev/sdb2", "pkname": "sdb", "type": "part", "fstype": "vfat", "label": "CLASSIC",
+             "mountpoint": "/run/media/me/CLASSIC", "model": null, "vendor": null},
+            {"path": "/dev/sdc", "pkname": null, "type": "disk", "fstype": "vfat", "label": "STICK",
+             "mountpoint": null, "model": "Cruzer", "vendor": "SanDisk "}
+        ]})";
+        const QVector<DeviceWatcher::BlockDevice> found = DeviceWatcher::parseBlockDevices(json);
+        QCOMPARE(found.size(), 2);
+        QCOMPARE(found[0].path, QString("/dev/sda"));
+        QCOMPARE(found[0].label, QString("PURPLE IPOD"));
+        QVERIFY(!found[0].mounted);
+        QCOMPARE(found[1].path, QString("/dev/sdb2"));
+        QVERIFY(found[1].mounted);
     }
 
     // ---- theme and language

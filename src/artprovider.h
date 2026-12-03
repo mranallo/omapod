@@ -5,26 +5,28 @@
 #include <QMutex>
 #include <QPointer>
 #include <QQuickAsyncImageProvider>
-#include <QSet>
+#include <QHash>
 
 class Session;
 class ArtResponse;
 
-// Album art from the iPod, as image://art/<song id>. The pictures live in the
-// iPod's ArtworkDB, which only the session's thread may read, so each request
-// is handed to it and answered when it has looked.
+// Album art from the iPods, as image://art/<iPod>-<song id>, where <iPod> is
+// the number the window gave the open iPod. The pictures live in each iPod's
+// ArtworkDB, which only its session's thread may read, so each request is
+// handed to it and answered when it has looked.
 class ArtProvider : public QQuickAsyncImageProvider {
 public:
     ArtProvider();
 
     QQuickImageResponse *requestImageResponse(const QString &id, const QSize &requestedSize) override;
 
-    // Called from the window's thread when the open iPod changes.
-    void setSession(Session *session);
+    // Called from the window's thread as iPods open and close; null forgets
+    // one.
+    void setSession(int ipod, Session *session);
 
 private:
     QMutex m_mutex;
-    QPointer<Session> m_session;
+    QHash<int, QPointer<Session>> m_sessions;
     QCache<QString, QImage> m_cache;
-    QSet<ArtResponse *> m_pending;
+    QHash<ArtResponse *, int> m_pending;
 };

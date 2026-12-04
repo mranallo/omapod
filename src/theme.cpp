@@ -1,6 +1,10 @@
 // Theme watching follows Omacut (MIT, David Heinemeier Hansson).
 #include "theme.h"
 
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
+#include <QDBusPendingReply>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -9,6 +13,21 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <cmath>
+
+namespace {
+const QString portalService = QStringLiteral("org.freedesktop.portal.Desktop");
+const QString portalPath = QStringLiteral("/org/freedesktop/portal/desktop");
+const QString portalSettings = QStringLiteral("org.freedesktop.portal.Settings");
+const QString interfaceGroup = QStringLiteral("org.gnome.desktop.interface");
+
+// The portal wraps values in variants, older ones twice.
+QVariant unwrap(QVariant value)
+{
+    while (value.metaType() == QMetaType::fromType<QDBusVariant>())
+        value = value.value<QDBusVariant>().variant();
+    return value;
+}
+}
 
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
     : QObject(parent),
@@ -46,6 +65,16 @@ Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl)
     if (!m_hyprctl.isEmpty())
         m_roundingPoll.start();
     reload();
+
+    // The desktop's text size, from the settings portal, which says when it
+    // changes. Tests (which name a folder) keep the default size.
+    if (directory.isEmpty()) {
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        bus.connect(portalService, portalPath, portalSettings, QStringLiteral("SettingChanged"), this,
+                    SLOT(portalSettingChanged(QString, QString, QDBusVariant)));
+        readTextSetting(QStringLiteral("text-scaling-factor"));
+        readTextSetting(QStringLiteral("font-name"));
+    }
 }
 
 Theme::~Theme()
@@ -175,5 +204,53 @@ void Theme::reload()
     if (colors != m_colors) {
         m_colors = colors;
         emit changed();
+    }
+}
+
+double Theme::textScaleFor(double scalingFactor, const QString &fontName)
+{
+    if (!(scalingFactor > 0))
+        scalingFactor = 1.0;
+    bool ok = false;
+    double points = fontName.section(QLatin1Char(' '), -1).toDouble(&ok);
+    if (!ok || points <= 0)
+        points = 11.0;
+    return qBound(0.75, scalingFactor * points / 11.0, 2.5);
+}
+
+void Theme::readTextSetting(const QString &key, bool readOne)
+{
+    QDBusMessage message = QDBusMessage::createMethodCall(portalService, portalPath, portalSettings,
+                                                          readOne ? QStringLiteral("ReadOne") : QStringLiteral("Read"));
+    message << interfaceGroup << key;
+    auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message, 3000), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, key, readOne](QDBusPendingCallWatcher *call) {
+        call->deleteLater();
+        const QDBusPendingReply<QVariant> reply = *call;
+        if (!reply.isError())
+            applyTextSetting(key, unwrap(reply.argumentAt(0)));
+        else if (readOne && reply.error().type() == QDBusError::UnknownMethod)
+            readTextSetting(key, false);  // A portal from before ReadOne.
+    });
+}
+
+void Theme::portalSettingChanged(const QString &group, const QString &key, const QDBusVariant &value)
+{
+    if (group == interfaceGroup)
+        applyTextSetting(key, unwrap(value.variant()));
+}
+
+void Theme::applyTextSetting(const QString &key, const QVariant &value)
+{
+    if (key == QLatin1String("text-scaling-factor"))
+        m_scalingFactor = value.toDouble();
+    else if (key == QLatin1String("font-name"))
+        m_fontName = value.toString();
+    else
+        return;
+    const double scale = textScaleFor(m_scalingFactor, m_fontName);
+    if (!qFuzzyCompare(scale, m_textScale)) {
+        m_textScale = scale;
+        emit textScaleChanged();
     }
 }

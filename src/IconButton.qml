@@ -7,10 +7,10 @@ AbstractButton {
     property string glyph: ""
     property color color: theme.dim
     property color hoverColor: theme.foreground
-    property int size: 15
+    property int size: Style.title
     property string tip: ""
-    implicitWidth: 26
-    implicitHeight: 26
+    implicitWidth: Style.px(26)
+    implicitHeight: Style.px(26)
     focusPolicy: Qt.NoFocus
     hoverEnabled: true
     background: Rectangle {

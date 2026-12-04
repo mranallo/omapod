@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <QDBusVariant>
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QObject>
@@ -12,6 +13,7 @@
 // included), and Hyprland's window rounding as `radius`. The surfaces the
 // window draws with are mixed from the theme's background and foreground the
 // way Omarchy's shell mixes its panels, so every theme looks like itself.
+// Text follows the desktop's size, as `textScale`.
 class Theme : public QObject {
     Q_OBJECT
     Q_PROPERTY(QColor accent READ accent NOTIFY changed)
@@ -30,6 +32,7 @@ class Theme : public QObject {
     Q_PROPERTY(bool dark READ dark NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
     Q_PROPERTY(QString fontFamily READ fontFamily CONSTANT)
+    Q_PROPERTY(double textScale READ textScale NOTIFY textScaleChanged)
 
 public:
     explicit Theme(const QString &currentDirectory = {}, QObject *parent = nullptr, const QString &hyprctl = {});
@@ -51,17 +54,29 @@ public:
     bool dark() const;
     int radius() const { return m_radius; }
     QString fontFamily() const { return QStringLiteral("monospace"); }
+    double textScale() const { return m_textScale; }
 
     Q_INVOKABLE static QColor mix(const QColor &a, const QColor &b, double amount);
     Q_INVOKABLE static QColor alpha(const QColor &color, double alpha);
 
     // Every "key = #rrggbb" in a colors.toml, plus its mode.
     static QHash<QString, QString> readColors(const QString &path);
+    // How much larger than the default the desktop's text is: GNOME's
+    // text-scaling-factor (what `omarchy display text size` sets) times its
+    // interface font's size ("Adwaita Sans 11") over the default 11 points.
+    static double textScaleFor(double scalingFactor, const QString &fontName);
 
 signals:
     void changed();
+    void textScaleChanged();
+
+private slots:
+    void portalSettingChanged(const QString &group, const QString &key, const QDBusVariant &value);
 
 private:
+    void readTextSetting(const QString &key, bool readOne = true);
+    void applyTextSetting(const QString &key, const QVariant &value);
+
     QColor color(const char *key, const char *fallback) const;
     QColor color(const char *key, const QString &fallback) const;
     void reload();
@@ -75,4 +90,7 @@ private:
     int m_radius = 0;
     QProcess m_roundingProcess;
     QTimer m_roundingPoll, m_roundingTimeout;
+    double m_scalingFactor = 1.0;
+    QString m_fontName;
+    double m_textScale = 1.0;
 };

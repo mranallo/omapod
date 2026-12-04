@@ -10,6 +10,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSet>
+#include <QTemporaryDir>
 #include <algorithm>
 #include <sys/statvfs.h>
 #include <unistd.h>
@@ -75,18 +76,68 @@ bool IpodDb::initialize(const QString &folder, const QString &modelNumber, const
     return true;
 }
 
+namespace {
+// libgpod reads the play counts a shuffle leaves (its iTunesStats) in the
+// format of the model it takes the iPod to be, so it has to know the model
+// before it parses, not after. A stand-in folder carries a SysInfo saying
+// which, beside links to everything else, so reading the iPod writes nothing
+// to it.
+Itdb_iTunesDB *parseAs(const QString &mountpoint, const QByteArray &model, GError **error)
+{
+    const QByteArray path = QFile::encodeName(mountpoint);
+    QTemporaryDir stage;
+    gchar *found = itdb_get_control_dir(path.constData());
+    const QString control = found ? QFile::decodeName(found) : QString();
+    g_free(found);
+    if (!stage.isValid() || control.isEmpty())
+        return itdb_parse(path.constData(), error);
+
+    const QString standIn = stage.filePath(QFileInfo(control).fileName());
+    QDir().mkpath(standIn + "/Device");
+    const auto entries = QDir(control).entryInfoList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+    for (const QFileInfo &entry : entries) {
+        if (entry.fileName().compare(QLatin1String("Device"), Qt::CaseInsensitive) != 0) {
+            QFile::link(entry.absoluteFilePath(), standIn + "/" + entry.fileName());
+            continue;
+        }
+        const auto inside = QDir(entry.absoluteFilePath()).entryInfoList(QDir::Files | QDir::Hidden | QDir::System);
+        for (const QFileInfo &file : inside)
+            if (file.fileName().compare(QLatin1String("SysInfo"), Qt::CaseInsensitive) != 0)
+                QFile::link(file.absoluteFilePath(), standIn + "/Device/" + file.fileName());
+    }
+    QFile sysinfo(standIn + "/Device/SysInfo");
+    if (!sysinfo.open(QIODevice::WriteOnly) || sysinfo.write("ModelNumStr: " + model + "\n") < 0)
+        return itdb_parse(path.constData(), error);
+    sysinfo.close();
+
+    Itdb_iTunesDB *db = itdb_parse(QFile::encodeName(stage.path()).constData(), error);
+    if (db)
+        itdb_set_mountpoint(db, path.constData());
+    return db;
+}
+
+} // namespace
+
 bool IpodDb::open(const QString &mountpoint, QString *error, int usbProduct)
 {
     close();
     GError *gerror = nullptr;
-    m_db = itdb_parse(QFile::encodeName(mountpoint).constData(), &gerror);
+    const QByteArray model = shuffleModel(mountpoint, usbProduct);
+    m_db = model.isEmpty() ? itdb_parse(QFile::encodeName(mountpoint).constData(), &gerror)
+                           : parseAs(mountpoint, model, &gerror);
     if (!m_db) {
         if (error)
             *error = takeError(&gerror, QStringLiteral("Couldn't read the iPod's database"));
         return false;
     }
     m_mountpoint = mountpoint;
-    identify(usbProduct);
+    // libgpod saves it in the shuffle's SysInfo with the next write, as gtkpod
+    // does, so every program that uses libgpod keeps its iTunesSD up to date
+    // from then on.
+    if (!model.isEmpty()) {
+        itdb_device_set_sysinfo(m_db->device, "ModelNumStr", model.constData());
+        m_identified = true;
+    }
     index();
     return true;
 }
@@ -94,13 +145,10 @@ bool IpodDb::open(const QString &mountpoint, QString *error, int usbProduct)
 // A shuffle keeps no SysInfo to say what it is, and libgpod writes the
 // iTunesSD (the list a shuffle actually plays) only for an iPod it knows is a
 // shuffle. The USB product id says which generation it is; the model of that
-// generation nearest its size stands in. libgpod saves it in the shuffle's
-// SysInfo with the next write, as gtkpod does, so every program that uses
-// libgpod keeps its iTunesSD up to date from then on.
-void IpodDb::identify(int usbProduct)
+// generation nearest its size stands in. Empty when the iPod says what it is
+// itself, or isn't a shuffle.
+QByteArray IpodDb::shuffleModel(const QString &mountpoint, int usbProduct)
 {
-    if (!m_db || !m_db->device || generationOf(m_db) != ITDB_IPOD_GENERATION_UNKNOWN)
-        return;
     Itdb_IpodGeneration generation;
     switch (usbProduct) {
     case 0x1300:
@@ -116,11 +164,19 @@ void IpodDb::identify(int usbProduct)
         generation = ITDB_IPOD_GENERATION_SHUFFLE_4;
         break;
     default:
-        return;
+        return {};
     }
+    const QByteArray path = QFile::encodeName(mountpoint);
+    Itdb_Device *device = itdb_device_new();
+    itdb_device_set_mountpoint(device, path.constData());
+    const bool known = itdb_device_get_ipod_info(device)->ipod_generation != ITDB_IPOD_GENERATION_UNKNOWN;
+    itdb_device_free(device);
+    if (known)
+        return {};
+
     double gigabytes = 0;
     struct statvfs st;
-    if (statvfs(QFile::encodeName(m_mountpoint).constData(), &st) == 0)
+    if (statvfs(path.constData(), &st) == 0)
         gigabytes = static_cast<double>(st.f_blocks) * static_cast<double>(st.f_frsize) / 1e9;
     const Itdb_IpodInfo *best = nullptr;
     for (const Itdb_IpodInfo *info = itdb_info_get_ipod_info_table(); info->model_number; ++info) {
@@ -130,10 +186,7 @@ void IpodDb::identify(int usbProduct)
             best = info;
     }
     // libgpod reads a model number after its leading letter: "MA546".
-    if (best) {
-        itdb_device_set_sysinfo(m_db->device, "ModelNumStr", (QByteArray("M") + best->model_number).constData());
-        m_identified = true;
-    }
+    return best ? QByteArray("M") + best->model_number : QByteArray();
 }
 
 bool IpodDb::isEarlyShuffle() const

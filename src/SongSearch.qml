@@ -4,7 +4,7 @@ import QtQuick.Controls
 // Finds songs by any word of their title, artist, album or genre.
 TextField {
     id: field
-    implicitHeight: 32
+    implicitHeight: Style.px(32)
     leftPadding: 32
     rightPadding: text.length ? 28 : 10
     font.family: Style.font
@@ -36,16 +36,16 @@ TextField {
         text: Style.iconSearch
         color: field.activeFocus ? theme.accent : theme.faint
         font.family: Style.font
-        font.pixelSize: 15
+        font.pixelSize: Style.title
     }
     IconButton {
         visible: field.text.length > 0
         anchors.right: parent.right
         anchors.rightMargin: 3
         anchors.verticalCenter: parent.verticalCenter
-        implicitWidth: 24; implicitHeight: 24
+        implicitWidth: Style.px(24); implicitHeight: Style.px(24)
         glyph: Style.iconClose
-        size: 13
+        size: Style.px(13)
         onClicked: field.clear()
     }
     // Down or Return goes from the search to what it found.

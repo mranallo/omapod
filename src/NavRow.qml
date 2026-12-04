@@ -24,7 +24,7 @@ Item {
     signal menuRequested(real x, real y)
 
     width: ListView.view ? ListView.view.width : (parent ? parent.width : 0)
-    height: 32
+    height: Style.px(32)
 
     function startRename() {
         if (!editable) return
@@ -52,11 +52,11 @@ Item {
         id: glyphText
         x: 10
         anchors.verticalCenter: parent.verticalCenter
-        width: 20
+        width: Style.px(20)
         text: row.glyph
         color: row.current || row.dropHovered ? theme.accent : theme.dim
         font.family: Style.font
-        font.pixelSize: 15
+        font.pixelSize: Style.title
     }
 
     Text {
@@ -93,7 +93,7 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: 4
         anchors.verticalCenter: parent.verticalCenter
-        height: 26
+        height: Style.px(26)
         padding: 4
         font.family: Style.font
         font.pixelSize: Style.body

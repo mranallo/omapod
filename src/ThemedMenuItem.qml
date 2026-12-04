@@ -10,8 +10,8 @@ MenuItem {
     property bool danger: false
 
     height: visible ? implicitHeight : 0
-    implicitHeight: 30
-    implicitWidth: 268
+    implicitHeight: Style.px(30)
+    implicitWidth: Style.px(268)
     leftPadding: 10
     rightPadding: 10
     readonly property color tint: danger ? theme.urgent : theme.foreground

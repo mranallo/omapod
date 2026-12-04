@@ -244,13 +244,14 @@ void DeviceWatcher::blockDevicesScanned(const QByteArray &json)
     QString toMount, label;
     for (const BlockDevice &device : parseBlockDevices(json)) {
         present.insert(device.path);
-        if (device.mounted || m_tried.contains(device.path) || !toMount.isEmpty())
+        if (device.mounted || m_tried.contains(device.path) || m_held.contains(device.path) || !toMount.isEmpty())
             continue;
         toMount = device.path;
         label = device.label;
     }
     // Unplugged ones are forgotten, so plugging them in again mounts them.
     m_tried.intersect(present);
+    m_held.intersect(present);
     m_present = present;
 
     if (toMount.isEmpty() || !m_mounting.isEmpty())
@@ -276,6 +277,14 @@ void DeviceWatcher::blockDevicesScanned(const QByteArray &json)
     mount->start("udisksctl", {"mount", "--no-user-interaction", "-b", toMount});
 }
 
+void DeviceWatcher::holdUnmounted(const QString &device)
+{
+    m_held.insert(device);
+    const QString resolved = QFileInfo(device).canonicalFilePath();
+    if (!resolved.isEmpty())
+        m_held.insert(resolved);
+}
+
 void DeviceWatcher::eject(const IpodMount &ipod)
 {
     // A folder standing in for an iPod has nothing to unmount.
@@ -283,11 +292,18 @@ void DeviceWatcher::eject(const IpodMount &ipod)
         emit ejected(ipod.mountpoint, QString());
         return;
     }
+    // Ejected means it stays unmounted until it's plugged in again. Without
+    // this, an iPod something else had mounted (udiskie, a file manager)
+    // looked new to the next scan once unmounted, and was mounted straight
+    // back, so it took a second Eject to see it go.
+    holdUnmounted(ipod.device);
     auto *unmount = new QProcess(this);
     connect(unmount, &QProcess::finished, this, [this, unmount, ipod](int code, QProcess::ExitStatus) {
         const QString error = QString::fromUtf8(unmount->readAllStandardError()).trimmed();
         unmount->deleteLater();
         if (code != 0) {
+            // Still mounted; it's this iPod's again.
+            m_held.remove(ipod.device);
             emit ejected(ipod.mountpoint, error.section('\n', -1).isEmpty() ? tr("It's busy") : error.section('\n', -1));
             rescan();
             return;

@@ -20,7 +20,11 @@ follow Hyprland's.
 - **Finds the iPod** as soon as it's plugged in, mounting it if nothing else
   has, and says so when something's wrong.
 - **Adds music** from files or whole folders. MP3, AAC, ALAC, WAV and AIFF are
-  copied as they are; FLAC, Ogg, Opus and the rest become 256 kbps AAC.
+  copied as they are. Lossless music (FLAC, high-resolution or 24-bit files,
+  APE, WavPack, DSD) becomes Apple Lossless at CD quality, the best an iPod
+  plays, with not a bit of a CD-quality FLAC lost; on a shuffle without Apple
+  Lossless it becomes 320 kbps AAC. Ogg, Opus and other lossy music become
+  256 kbps AAC.
   Album art comes from the file or a `cover.jpg` beside it. Songs already on
   the iPod are skipped, and `.m4b` files go in as audiobooks.
 - **Makes playlists** by dragging songs or whole albums onto them, reorders
@@ -65,9 +69,10 @@ plays albums through in order when shuffle is off.
 | F2 | Rename the playlist |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
 | 1, 2 | Songs, Albums |
+| V | Show the view as covers or as a list (each view remembers) |
 | Backspace | Back to the albums |
 | / or Ctrl+F | Search |
-| ↑ ↓, with Shift | Move, and pick more |
+| Arrows, with Shift | Move, and pick more |
 | Ctrl+A | Pick everything shown |
 | Esc | Clear the search, stop adding, or put away what's open |
 | E | Eject |

@@ -70,7 +70,7 @@ private:
     Track describe(Itdb_Track *track) const;
     QString fileOf(Itdb_Track *track) const;
     void index();
-    void identify(int usbProduct);
+    static QByteArray shuffleModel(const QString &mountpoint, int usbProduct);
     bool isEarlyShuffle() const;
     void orderForShuffle();
     bool fixShuffleDb(QString *error);

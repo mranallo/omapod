@@ -1,3 +1,4 @@
+import QtCore
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
@@ -29,7 +30,30 @@ ApplicationWindow {
     property bool quitting: false
     property string shownView: ""
 
-    function focusList() { if (backend.view === "albums") albums.forceActiveFocus(); else songTable.forceActiveFocus() }
+    // Every view shows as covers or as a list, each remembering which: the
+    // albums start as covers, the rest as lists.
+    Settings {
+        id: prefs
+        location: StandardPaths.writableLocation(StandardPaths.ConfigLocation) + "/omapod.conf"
+        category: "Window"
+        property string gridViews: "albums"
+    }
+    readonly property bool albumsShown: backend.view === "albums"
+    readonly property bool grid: (prefs.gridViews === "" ? [] : prefs.gridViews.split(",")).indexOf(backend.view) >= 0
+    function setGrid(on) {
+        var views = prefs.gridViews === "" ? [] : prefs.gridViews.split(",")
+        var at = views.indexOf(backend.view)
+        if (on && at < 0) views.push(backend.view)
+        else if (!on && at >= 0) views.splice(at, 1)
+        else return
+        prefs.gridViews = views.join(",")
+        Qt.callLater(window.focusList)
+    }
+
+    function focusList() {
+        if (albumsShown) (grid ? albums : albumList).forceActiveFocus()
+        else (grid ? songGrid : songTable).forceActiveFocus()
+    }
 
     function requestQuit() {
         if (!backend.anyAdding) { quitting = true; Qt.quit(); return }
@@ -133,13 +157,15 @@ ApplicationWindow {
                 anchors.topMargin: 22
                 anchors.leftMargin: 28
                 anchors.rightMargin: 24
+                grid: window.grid
                 onRenameRequested: sidebar.renamePlaylist(backend.viewId)
                 onSearchLeft: window.focusList()
+                onLayoutPicked: function(grid) { window.setGrid(grid) }
             }
 
             SongTable {
                 id: songTable
-                visible: backend.view !== "albums"
+                visible: !window.albumsShown && !window.grid
                 anchors.top: header.bottom
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -152,9 +178,36 @@ ApplicationWindow {
                 onMenuRequested: function(row, x, y) { songMenu.openFor(row, x, y) }
             }
 
+            SongGrid {
+                id: songGrid
+                visible: !window.albumsShown && window.grid
+                anchors.top: header.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.topMargin: 16
+                anchors.leftMargin: 18
+                anchors.rightMargin: 16
+                ghost: ghost
+                onMenuRequested: function(row, x, y) { songMenu.openFor(row, x, y) }
+            }
+
+            AlbumList {
+                id: albumList
+                visible: window.albumsShown && !window.grid
+                anchors.top: header.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.topMargin: 16
+                anchors.leftMargin: 20
+                anchors.rightMargin: 16
+                ghost: ghost
+            }
+
             AlbumGrid {
                 id: albums
-                visible: backend.view === "albums"
+                visible: window.albumsShown && window.grid
                 anchors.top: header.bottom
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -258,6 +311,13 @@ ApplicationWindow {
             function onWidthChanged() { if (flyer.t >= 1) flyer.follow() }
             function onHeightChanged() { if (flyer.t >= 1) flyer.follow() }
         }
+        // The text size moves the wheel's slot once the sidebar has laid out
+        // again at it.
+        Connections {
+            target: theme
+            function onTextScaleChanged() { refollow.restart() }
+        }
+        Timer { id: refollow; interval: 60; onTriggered: if (flyer.t >= 1) flyer.follow() }
 
         Toast {
             id: toast
@@ -303,6 +363,7 @@ ApplicationWindow {
     Shortcut { sequence: "2"; context: Qt.ApplicationShortcut; enabled: window.keysFree; onActivated: backend.showView("albums") }
     Shortcut { sequences: ["Backspace", "Alt+Left"]; context: Qt.ApplicationShortcut; enabled: window.keysFree && backend.view === "album"; onActivated: backend.showView("albums") }
     Shortcut { sequence: "E"; context: Qt.ApplicationShortcut; enabled: window.keysFree; onActivated: window.requestEject() }
+    Shortcut { sequence: "V"; context: Qt.ApplicationShortcut; enabled: window.keysFree; onActivated: window.setGrid(!window.grid) }
     // With more than one iPod plugged in, step through them.
     Shortcut { sequence: "Ctrl+Tab"; context: Qt.ApplicationShortcut; enabled: !window.overlayOpen && backend.ipods.count > 1; onActivated: backend.nextIpod(1) }
     Shortcut { sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab"]; context: Qt.ApplicationShortcut; enabled: !window.overlayOpen && backend.ipods.count > 1; onActivated: backend.nextIpod(-1) }

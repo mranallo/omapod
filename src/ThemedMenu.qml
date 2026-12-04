@@ -18,7 +18,7 @@ Menu {
     dim: false
 
     background: Rectangle {
-        implicitWidth: 268
+        implicitWidth: Style.px(268)
         color: theme.raised
         border.color: theme.line
         radius: Style.radius(8)

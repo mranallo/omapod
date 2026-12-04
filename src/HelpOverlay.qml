@@ -25,8 +25,9 @@ Rectangle {
             [qsTr("Ctrl+Shift+Z"), qsTr("Redo")] ] },
         { title: qsTr("Library"), keys: [
             [qsTr("1 · 2"), qsTr("Songs · Albums")],
+            [qsTr("V"), qsTr("Covers or a list")],
             [qsTr("/  Ctrl+F"), qsTr("Search")],
-            [qsTr("↑ ↓"), qsTr("Move; with Shift, pick more")],
+            [qsTr("Arrows"), qsTr("Move; with Shift, pick more")],
             [qsTr("Ctrl+A"), qsTr("Pick everything shown")],
             [qsTr("Delete"), qsTr("Delete songs from the iPod, after asking")] ] },
         { title: qsTr("The iPod"), keys: [
@@ -77,8 +78,8 @@ Rectangle {
                             required property var modelData
                             spacing: 12
                             Rectangle {
-                                width: Math.max(92, keyText.implicitWidth + 14)
-                                height: 24
+                                width: Math.max(Style.px(92), keyText.implicitWidth + 14)
+                                height: Style.px(24)
                                 radius: Style.radius(4)
                                 color: theme.surface
                                 border.color: theme.line
@@ -94,7 +95,7 @@ Rectangle {
                             }
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                width: 210
+                                width: Style.px(210)
                                 wrapMode: Text.WordWrap
                                 text: modelData[1]
                                 color: theme.dim

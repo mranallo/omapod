@@ -8,8 +8,9 @@ AbstractButton {
     property string glyph: ""
     property bool primary: false
     property string tip: ""
-    implicitHeight: 32
-    implicitWidth: row.implicitWidth + 26
+    implicitHeight: Style.px(32)
+    // Without words, a square about its glyph.
+    implicitWidth: text === "" ? implicitHeight + 4 : row.implicitWidth + 26
     focusPolicy: Qt.NoFocus
     hoverEnabled: true
 
@@ -32,10 +33,11 @@ AbstractButton {
                 text: control.glyph
                 color: control.primary ? theme.accentForeground : theme.dim
                 font.family: Style.font
-                font.pixelSize: 15
+                font.pixelSize: Style.title
                 anchors.verticalCenter: parent.verticalCenter
             }
             Text {
+                visible: control.text !== ""
                 text: control.text
                 color: control.primary ? theme.accentForeground : theme.foreground
                 font.family: Style.font

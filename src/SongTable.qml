@@ -23,8 +23,8 @@ FocusScope {
     // Title gets the most; artist and album split what's left.
     readonly property var columns: {
         var w = list.width - 8 - 12
-        var lead = numbered ? 26 : 24
-        var time = 64
+        var lead = Style.px(numbered ? 26 : 24)
+        var time = Style.px(64)
         var gaps = 12 * (!albumView ? 4 : albumArtists ? 3 : 2)
         var rest = Math.max(100, w - lead - time - gaps)
         if (albumView && !albumArtists) return { lead: lead, title: rest, artist: 0, album: 0, time: time }
@@ -80,7 +80,7 @@ FocusScope {
     Row {
         id: heads
         x: 8; width: parent.width - 20
-        height: 26
+        height: Style.px(26)
         spacing: 12
         visible: list.count > 0
         HeadText { width: table.columns.lead; text: table.numbered ? "#" : ""; horizontalAlignment: Text.AlignRight }

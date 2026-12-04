@@ -15,9 +15,9 @@ FocusScope {
         clip: true
         model: backend.albums
         boundsBehavior: Flickable.StopAtBounds
-        readonly property int columns: Math.max(2, Math.floor(width / 190))
+        readonly property int columns: Math.max(2, Math.floor(width / Style.px(190)))
         cellWidth: Math.floor(width / columns)
-        cellHeight: cellWidth + 56
+        cellHeight: cellWidth + 32 + Style.body + Style.small
         cacheBuffer: 600
         ScrollBar.vertical: ThinScrollBar {}
 
@@ -25,8 +25,11 @@ FocusScope {
             NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 260 }
             NumberAnimation { property: "scale"; from: 0.92; to: 1; duration: 300; easing.type: Easing.OutBack }
         }
+        // Moved while it was still arriving: it finishes arriving too.
         displaced: Transition {
             NumberAnimation { properties: "x,y"; duration: 260; easing.type: Easing.OutCubic }
+            NumberAnimation { property: "opacity"; to: 1; duration: 120 }
+            NumberAnimation { property: "scale"; to: 1; duration: 120 }
         }
 
         delegate: Item {
@@ -85,31 +88,14 @@ FocusScope {
                     font.pixelSize: Style.small
                 }
             }
-            MouseArea {
+            AlbumPointer {
                 id: tap
                 anchors.fill: cover
-                hoverEnabled: true
-                preventStealing: true
-                cursorShape: Qt.PointingHandCursor
-                property point pressAt
-                property bool dragging: false
-                onPressed: function(event) { pressAt = Qt.point(event.x, event.y); dragging = false }
-                onPositionChanged: function(event) {
-                    if (!pressed) return
-                    var p = mapToItem(null, event.x, event.y)
-                    if (!dragging && Math.abs(event.x - pressAt.x) + Math.abs(event.y - pressAt.y) > 6 && grid.ghost) {
-                        dragging = true
-                        var ids = backend.albumSongIds(tile.albumKey)
-                        grid.ghost.start(ids, tile.title || qsTr("%n songs", "", ids.length), p.x, p.y, tile.art, tile.artist)
-                    }
-                    if (dragging)
-                        grid.ghost.moveTo(p.x, p.y)
-                }
-                onReleased: {
-                    if (dragging) { dragging = false; grid.ghost.finish(); return }
-                    backend.showView("album", tile.albumKey)
-                }
-                onCanceled: if (dragging) { dragging = false; grid.ghost.finish() }
+                ghost: grid.ghost
+                albumKey: tile.albumKey
+                title: tile.title
+                artist: tile.artist
+                art: tile.art
             }
         }
     }

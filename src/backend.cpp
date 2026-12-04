@@ -14,14 +14,24 @@
 #include <algorithm>
 
 namespace {
-// How much of a file's size it'll take on the iPod: lossless files become
-// 256 kbps AAC, about a quarter of their size.
-double estimateOnIpod(const QString &path)
+// How much of a file's size it'll take on the iPod. Lossless files go on as
+// they are or become Apple Lossless, about their own size (DSD, a fifth).
+// Without Apple Lossless they become 320 kbps AAC, about a third of a FLAC.
+double estimateOnIpod(const QString &path, bool appleLossless)
 {
-    static const QStringList lossless = {"flac", "wav", "aif", "aiff", "aifc", "ape", "wv", "tta", "dsf", "dff"};
+    static const QStringList compressed = {"flac", "ape", "wv", "tta"};
+    static const QStringList uncompressed = {"wav", "aif", "aiff", "aifc"};
+    static const QStringList dsd = {"dsf", "dff"};
     const QFileInfo info(path);
     const QString ext = info.suffix().toLower();
-    return static_cast<double>(info.size()) * (lossless.contains(ext) ? 0.25 : 1.0);
+    double share = 1.0;
+    if (dsd.contains(ext))
+        share = appleLossless ? 0.2 : 0.06;
+    else if (!appleLossless && compressed.contains(ext))
+        share = 0.35;
+    else if (!appleLossless && uncompressed.contains(ext))
+        share = 0.23;
+    return static_cast<double>(info.size()) * share;
 }
 }
 
@@ -729,7 +739,7 @@ void Backend::addPathsTo(Ipod *ipod, const QStringList &paths, const QString &pl
     if (!playlistId.isEmpty() && ipod->device.playlists)
         ipod->jobPlaylist.insert(job, playlistId.toULongLong());
     for (const QString &file : files) {
-        const double estimate = estimateOnIpod(file);
+        const double estimate = estimateOnIpod(file, ipod->device.lossless);
         ipod->estimates[file] += estimate;
         ipod->pendingBytes += estimate;
     }
@@ -792,7 +802,7 @@ void Backend::startCopy(int number, const QVector<CopySource> &sources)
     }
     const int job = ++m_nextJob;
     for (const CopySource &source : sources) {
-        const double estimate = estimateOnIpod(source.file);
+        const double estimate = estimateOnIpod(source.file, ipod->device.lossless);
         ipod->estimates[source.file] += estimate;
         ipod->pendingBytes += estimate;
     }

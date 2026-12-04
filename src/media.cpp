@@ -213,6 +213,13 @@ Track describe(const QString &path, const Probe &probe)
     return track;
 }
 
+bool isLossless(const Probe &probe)
+{
+    static const QStringList codecs = {"flac", "alac", "ape", "wavpack", "tta", "mlp", "truehd", "shorten", "tak"};
+    return codecs.contains(probe.codec) || probe.codec.startsWith(QLatin1String("pcm_"))
+           || probe.codec.startsWith(QLatin1String("dsd_"));
+}
+
 bool plan(const QString &path, const Probe &probe, Plan *out, QString *error, bool lossless)
 {
     if (!probe.ok) {
@@ -222,9 +229,31 @@ bool plan(const QString &path, const Probe &probe, Plan *out, QString *error, bo
     const QString ext = QFileInfo(path).suffix().toLower();
     const QString &codec = probe.codec;
     const QString aac = QStringLiteral("AAC audio file");
+    const QString appleLossless = QStringLiteral("Apple Lossless audio file");
     // Bought from iTunes: copied as it is, never converted.
     if (ext == "m4p") {
         *out = {Mode::Copy, QStringLiteral("Protected AAC audio file")};
+        return true;
+    }
+    // Lossless music the iPod doesn't play as it is (FLAC, high resolution,
+    // more than 16 bits) stays lossless where it can: Apple Lossless at CD
+    // depth, the most an iPod plays. Without that, the best AAC it plays.
+    const bool asIs = probe.sampleRate <= 48000 && probe.bits <= 16 && probe.channels <= 2;
+    if (isLossless(probe)) {
+        if (asIs && codec == "alac" && lossless) {
+            *out = {ext == "m4a" ? Mode::Copy : Mode::Remux, appleLossless};
+            return true;
+        }
+        if (asIs && codec == "pcm_s16le" && ext == "wav") {
+            *out = {Mode::Copy, QStringLiteral("WAV audio file")};
+            return true;
+        }
+        if (asIs && codec == "pcm_s16be" && (ext == "aif" || ext == "aiff") && lossless) {
+            *out = {Mode::Copy, QStringLiteral("AIFF audio file")};
+            return true;
+        }
+        *out = lossless ? Plan{Mode::Convert, appleLossless, Target::AppleLossless}
+                        : Plan{Mode::Convert, aac, Target::BestAac};
         return true;
     }
     if (probe.sampleRate > 48000) {
@@ -248,38 +277,41 @@ bool plan(const QString &path, const Probe &probe, Plan *out, QString *error, bo
         *out = {Mode::Remux, aac};
         return true;
     }
-    if (codec == "alac" && probe.bits <= 16 && lossless) {
-        *out = {ext == "m4a" ? Mode::Copy : Mode::Remux, QStringLiteral("Apple Lossless audio file")};
-        return true;
-    }
-    if (codec == "pcm_s16le" && ext == "wav") {
-        *out = {Mode::Copy, QStringLiteral("WAV audio file")};
-        return true;
-    }
-    if (codec == "pcm_s16be" && (ext == "aif" || ext == "aiff") && lossless) {
-        *out = {Mode::Copy, QStringLiteral("AIFF audio file")};
-        return true;
-    }
     *out = {Mode::Convert, aac};
     return true;
 }
 
-bool convert(const QString &path, const Probe &probe, Mode mode, const QString &out, QString *error,
-             const std::atomic<bool> *cancel)
+QStringList convertArguments(const QString &path, const Probe &probe, const Plan &plan, const QString &out)
 {
     QStringList args{"-nostdin", "-v", "error", "-y", "-i", path, "-map", "0:a:0", "-vn", "-map_metadata", "0"};
-    if (mode == Mode::Remux) {
+    if (plan.mode == Mode::Remux) {
         args << "-c:a" << "copy";
     } else {
-        args << "-c:a" << "aac" << "-b:a" << "256k";
-        if (probe.sampleRate > 48000)
-            args << "-ar" << (probe.sampleRate % 44100 == 0 ? "44100" : "48000");
+        // iPods play up to 48 kHz; 88.2 and 176.4 kHz go down to 44.1.
+        const int rate = probe.sampleRate > 48000 ? (probe.sampleRate % 44100 == 0 ? 44100 : 48000) : 0;
+        if (plan.target == Target::AppleLossless) {
+            // 16 bits, dithered down from more.
+            QString resample = QStringLiteral("aresample=osf=s16p:dither_method=triangular");
+            if (rate)
+                resample += QStringLiteral(":osr=%1").arg(rate);
+            args << "-c:a" << "alac" << "-af" << resample;
+        } else {
+            args << "-c:a" << "aac" << "-b:a" << (plan.target == Target::BestAac ? "320k" : "256k");
+            if (rate)
+                args << "-ar" << QString::number(rate);
+        }
         if (probe.channels > 2)
             args << "-ac" << "2";
     }
     args << "-movflags" << "+faststart" << "-f" << "ipod" << out;
+    return args;
+}
+
+bool convert(const QString &path, const Probe &probe, const Plan &plan, const QString &out, QString *error,
+             const std::atomic<bool> *cancel)
+{
     QByteArray err;
-    if (!run("ffmpeg", args, nullptr, &err, cancel)) {
+    if (!run("ffmpeg", convertArguments(path, probe, plan, out), nullptr, &err, cancel)) {
         QFile::remove(out);
         *error = lastLine(err, QStringLiteral("ffmpeg failed"));
         return false;

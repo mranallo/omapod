@@ -37,8 +37,8 @@ Button {
         verticalAlignment: Text.AlignVCenter
     }
     background: Rectangle {
-        implicitWidth: 92
-        implicitHeight: 34
+        implicitWidth: Style.px(92)
+        implicitHeight: Style.px(34)
         radius: Style.radius(4)
         color: control.primary
             ? Qt.darker(control.fill, control.down ? 1.2 : control.hovered ? 1.08 : 1)

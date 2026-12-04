@@ -148,9 +148,9 @@ Rectangle {
             IconButton {
                 anchors.right: parent.right
                 anchors.verticalCenter: parent.verticalCenter
-                implicitWidth: 22; implicitHeight: 22
+                implicitWidth: Style.px(22); implicitHeight: Style.px(22)
                 glyph: Style.iconPlus
-                size: 14
+                size: Style.px(14)
                 tip: qsTr("New playlist (N)")
                 onClicked: side.newPlaylist([])
             }

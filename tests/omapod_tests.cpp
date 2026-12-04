@@ -67,6 +67,8 @@ private slots:
         QCOMPARE(plan.fileType, QString("MPEG audio file"));
         QVERIFY(Media::plan(m_flac, Media::probe(m_flac), &plan, &error));
         QCOMPARE(int(plan.mode), int(Media::Mode::Convert));
+        QCOMPARE(int(plan.target), int(Media::Target::AppleLossless));
+        QCOMPARE(plan.fileType, QString("Apple Lossless audio file"));
         QVERIFY(Media::plan(m_m4b, Media::probe(m_m4b), &plan, &error));
         QCOMPARE(int(plan.mode), int(Media::Mode::Copy));
         QCOMPARE(Media::describe(m_m4b, Media::probe(m_m4b)).mediaType, MediaType::Audiobook);
@@ -105,6 +107,87 @@ private slots:
         // What a shuffle does play goes on as it is.
         QVERIFY(Media::plan(m_mp3, Media::probe(m_mp3), &plan, &error, false));
         QCOMPARE(int(plan.mode), int(Media::Mode::Copy));
+
+        // Lossless music it can't play becomes the best AAC it can.
+        QVERIFY(Media::plan(m_flac, Media::probe(m_flac), &plan, &error, false));
+        QCOMPARE(int(plan.mode), int(Media::Mode::Convert));
+        QCOMPARE(int(plan.target), int(Media::Target::BestAac));
+        QVERIFY(Media::convertArguments(m_flac, Media::probe(m_flac), plan, "out.m4a").join(' ').contains("-b:a 320k"));
+    }
+
+    void losslessStaysLossless()
+    {
+        Media::Plan plan;
+        QString error;
+        // Studio masters: more bits and a higher rate than an iPod plays.
+        Media::Probe master;
+        master.ok = true;
+        master.codec = "flac";
+        master.bits = 24;
+        master.sampleRate = 96000;
+        master.channels = 2;
+        QVERIFY(Media::plan("x.flac", master, &plan, &error));
+        QCOMPARE(int(plan.target), int(Media::Target::AppleLossless));
+        const QString args = Media::convertArguments("x.flac", master, plan, "out.m4a").join(' ');
+        QVERIFY2(args.contains("-c:a alac"), qPrintable(args));
+        QVERIFY2(args.contains("osf=s16p"), qPrintable(args));
+        QVERIFY2(args.contains("osr=48000"), qPrintable(args));
+
+        Media::Probe alac = master;
+        alac.codec = "alac";
+        QVERIFY(Media::plan("x.m4a", alac, &plan, &error));
+        QCOMPARE(int(plan.mode), int(Media::Mode::Convert));
+        QCOMPARE(int(plan.target), int(Media::Target::AppleLossless));
+
+        Media::Probe wav = master;
+        wav.codec = "pcm_s24le";
+        wav.sampleRate = 44100;
+        QVERIFY(Media::plan("x.wav", wav, &plan, &error));
+        QCOMPARE(int(plan.target), int(Media::Target::AppleLossless));
+        QVERIFY(!Media::convertArguments("x.wav", wav, plan, "out.m4a").join(' ').contains("osr="));
+
+        // Lossy music isn't made bigger than it needs to be.
+        Media::Probe ogg;
+        ogg.ok = true;
+        ogg.codec = "vorbis";
+        ogg.sampleRate = 44100;
+        QVERIFY(Media::plan("x.ogg", ogg, &plan, &error));
+        QCOMPARE(int(plan.target), int(Media::Target::Aac));
+        QVERIFY(Media::convertArguments("x.ogg", ogg, plan, "out.m4a").join(' ').contains("-b:a 256k"));
+    }
+
+    void flacBecomesAppleLosslessUnchanged()
+    {
+        // The music itself comes through bit for bit.
+        const Media::Probe probe = Media::probe(m_flac);
+        Media::Plan plan;
+        QString error;
+        QVERIFY(Media::plan(m_flac, probe, &plan, &error));
+        const QString out = m_music.filePath("two.m4a");
+        QVERIFY2(Media::convert(m_flac, probe, plan, out, &error), qPrintable(error));
+        const Media::Probe converted = Media::probe(out);
+        QCOMPARE(converted.codec, QString("alac"));
+        QCOMPARE(converted.tags.value("title"), QString("Second Wind"));
+        auto pcm = [](const QString &file) {
+            QProcess ffmpeg;
+            ffmpeg.start("ffmpeg", {"-v", "error", "-i", file, "-map", "0:a:0", "-f", "s16le", "-"});
+            ffmpeg.waitForFinished(30000);
+            return ffmpeg.readAllStandardOutput();
+        };
+        const QByteArray original = pcm(m_flac);
+        QVERIFY(!original.isEmpty());
+        QCOMPARE(pcm(out), original);
+    }
+
+    void textFollowsTheDesktopSize()
+    {
+        QCOMPARE(Theme::textScaleFor(1.0, "Adwaita Sans 11"), 1.0);
+        QVERIFY(qAbs(Theme::textScaleFor(1.1818, "Adwaita Sans 11") - 1.1818) < 1e-6);
+        QVERIFY(qAbs(Theme::textScaleFor(1.0, "Cantarell 13") - 13.0 / 11.0) < 1e-6);
+        // Unreadable or missing settings leave it as it is.
+        QCOMPARE(Theme::textScaleFor(0, ""), 1.0);
+        QCOMPARE(Theme::textScaleFor(1.0, "Sans"), 1.0);
+        QCOMPARE(Theme::textScaleFor(9.0, "Sans 11"), 2.5);
     }
 
     void musicFilesWalksFolders()
@@ -254,6 +337,48 @@ private slots:
 
     // ---- the session, on its own thread
 
+    void playedShuffleOpensWithItsPlayCounts()
+    {
+        // A 2nd-generation shuffle that has been played leaves its play counts
+        // in an iTunesStats of its own old format, which libgpod reads right
+        // only when it knows the model before it parses.
+        QTemporaryDir ipod;
+        QString error, warning;
+        QVERIFY2(IpodDb::initialize(ipod.path(), "MA546", "Purple", &error), qPrintable(error));
+        {
+            IpodDb db;
+            QVERIFY2(db.open(ipod.path(), &error, 0x1301), qPrintable(error));
+            Track song = Media::describe(m_mp3, Media::probe(m_mp3));
+            song.fileType = "MPEG audio file";
+            for (const char *title : {"One", "Two"}) {
+                song.title = title;
+                QVERIFY2(db.addTrack(song, m_mp3, {}, &error, &warning).dbid, qPrintable(error));
+            }
+            QVERIFY2(db.write(&error), qPrintable(error));
+        }
+        // As it comes from the shop: no SysInfo.
+        QFile::remove(ipod.filePath("iPod_Control/Device/SysInfo"));
+        QByteArray stats(6 + 2 * 18, '\0');
+        stats[0] = 2;      // two entries, 18 bytes each
+        stats[6] = 18;
+        stats[6 + 18] = 18;
+        stats[6 + 12] = 3; // the first song played three times
+        const QString statsPath = ipod.filePath("iPod_Control/iTunes/iTunesStats");
+        write(statsPath, stats);
+
+        IpodDb db;
+        QVERIFY2(db.open(ipod.path(), &error, 0x1301), qPrintable(error));
+        QVERIFY(db.device().shuffle);
+        QCOMPARE(db.tracks().size(), 2);
+        int plays = 0;
+        for (const Track &t : db.tracks())
+            plays += t.plays;
+        QCOMPARE(plays, 3);
+        // Reading it wrote nothing to it.
+        QVERIFY(!QFile::exists(ipod.filePath("iPod_Control/Device/SysInfo")));
+        QCOMPARE(QFileInfo(statsPath).size(), stats.size());
+    }
+
     void sessionAddsConvertsAndSkipsDuplicates()
     {
         QTemporaryDir ipod, data;
@@ -291,10 +416,10 @@ private slots:
         QCOMPARE(skipped.size(), 1);
         QTRY_VERIFY(saved.size() >= 1);
 
-        // The FLAC went on as AAC.
+        // The FLAC went on as Apple Lossless.
         const Track flac = added.at(1).at(2).value<Track>();
         QCOMPARE(flac.title, QString("Second Wind"));
-        QCOMPARE(flac.fileType, QString("AAC audio file"));
+        QCOMPARE(flac.fileType, QString("Apple Lossless audio file"));
         QVERIFY(QDir(data.filePath("data/backups/test")).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size() == 1);
 
         stop.dismiss();

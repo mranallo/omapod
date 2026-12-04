@@ -79,7 +79,7 @@ Rectangle {
                     text: dialog.glyph
                     color: theme.accent
                     font.family: Style.font
-                    font.pixelSize: 20
+                    font.pixelSize: Style.px(20)
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter

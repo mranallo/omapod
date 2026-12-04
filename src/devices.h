@@ -72,12 +72,14 @@ signals:
 private:
     void scanBlockDevices();
     void blockDevicesScanned(const QByteArray &json);
+    void holdUnmounted(const QString &device);
 
     QVector<IpodMount> m_ipods;
     QStringList m_extra;
     bool m_onlyExtra = false;
     QSet<QString> m_present;  // iPod partitions plugged in, mounted or not.
     QSet<QString> m_tried;    // Partitions mounted for the user since plugged in.
+    QSet<QString> m_held;     // Partitions ejected since plugged in, left unmounted.
     QString m_mounting;
     QProcess *m_lsblk = nullptr;
     bool m_lsblkAgain = false;

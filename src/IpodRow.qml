@@ -28,13 +28,13 @@ Item {
     signal ejectRequested(string mount, string name, bool adding, int done)
 
     width: parent ? parent.width : 0
-    height: 32
+    height: Style.px(32)
 
     Rectangle {
         anchors.fill: parent
         radius: Style.radius(5)
         color: row.dropHovered || row.current ? theme.selected
-             : mouse.containsMouse ? theme.surface : "transparent"
+             : rowHover.hovered ? theme.surface : "transparent"
         border.width: row.dropHovered ? 1.5 : 0
         border.color: theme.accent
         scale: row.dropHovered ? 1.035 : 1
@@ -65,9 +65,14 @@ Item {
         font.weight: row.current ? Font.DemiBold : Font.Normal
     }
 
+    // Sees the pointer anywhere on the row, the Eject button included, so
+    // showing the button never changes what's under the pointer.
+    HoverHandler { id: rowHover }
+
     // What it's doing, or how much room it has; Eject when pointed at.
     Item {
         id: side
+        z: 1
         anchors.right: parent.right
         anchors.rightMargin: 6
         anchors.verticalCenter: parent.verticalCenter
@@ -94,10 +99,10 @@ Item {
             id: eject
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            implicitWidth: 24; implicitHeight: 24
-            visible: (mouse.containsMouse || hovered) && (row.ready || row.status === "failed")
+            implicitWidth: Style.px(24); implicitHeight: Style.px(24)
+            visible: rowHover.hovered && (row.ready || row.status === "failed")
             glyph: Style.iconEject
-            size: 14
+            size: Style.px(14)
             tip: qsTr("Eject %1").arg(row.name)
             onClicked: row.ejectRequested(row.mount, row.name, row.adding, row.addDone)
         }
@@ -106,7 +111,6 @@ Item {
     MouseArea {
         id: mouse
         anchors.fill: parent
-        anchors.rightMargin: eject.visible ? eject.width + 6 : 0
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
         onClicked: backend.selectIpod(row.mount)

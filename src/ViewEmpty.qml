@@ -31,7 +31,7 @@ Item {
             text: empty.searching ? Style.iconSearch : backend.view === "playlist" ? Style.iconPlaylist : Style.iconSongs
             color: theme.faint
             font.family: Style.font
-            font.pixelSize: 44
+            font.pixelSize: Style.px(44)
             bottomPadding: 6
         }
         Text {

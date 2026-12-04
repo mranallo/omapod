@@ -256,7 +256,7 @@ Prepared Session::prepare(const Queued &queued, int serial) const
     p.file = path;
     if (plan.mode != Media::Mode::Copy) {
         const QString out = QDir(m_workDirectory).filePath(QStringLiteral("%1.m4a").arg(serial));
-        if (!Media::convert(path, probe, plan.mode, out, &error, &m_cancel)) {
+        if (!Media::convert(path, probe, plan, out, &error, &m_cancel)) {
             if (!m_cancel)
                 p.error = tr("Couldn't convert it: %1").arg(error);
             return p;

@@ -65,7 +65,7 @@ Item {
         Rectangle {
             id: pill
             width: content.width + 20
-            height: 42
+            height: Style.px(42)
             radius: Style.radius(8)
             color: theme.raised
             border.color: ghost.overTarget ? theme.accent : theme.line
@@ -84,7 +84,7 @@ Item {
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.min(implicitWidth, 220)
+                    width: Math.min(implicitWidth, Style.px(220))
                     text: ghost.label
                     elide: Text.ElideRight
                     color: theme.foreground
@@ -100,8 +100,8 @@ Item {
                 anchors.top: parent.top
                 anchors.margins: -7
                 width: Math.max(height, count.implicitWidth + 10)
-                height: 20
-                radius: 10
+                height: Style.px(20)
+                radius: height / 2
                 color: theme.accent
                 Text {
                     id: count

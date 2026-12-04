@@ -1,8 +1,6 @@
 import QtQuick
 
-// One song in the list. Pressing picks it (Ctrl and Shift add to the pick);
-// dragging takes the picked songs to a playlist, or to another place in this
-// one.
+// One song in the list. The pointer works as SongPointer says.
 Item {
     id: row
 
@@ -74,7 +72,7 @@ Item {
             AlbumCover {
                 visible: !row.owner.numbered
                 anchors.verticalCenter: parent.verticalCenter
-                width: 24; height: 24
+                width: Style.px(24); height: Style.px(24)
                 cornerRadius: Style.radius(3)
                 art: row.art
                 title: row.album
@@ -122,54 +120,15 @@ Item {
         }
     }
 
-    MouseArea {
+    SongPointer {
         id: mouse
         anchors.fill: parent
-        hoverEnabled: true
-        preventStealing: true
-        acceptedButtons: Qt.LeftButton | Qt.RightButton
-        property point pressAt
-        property bool dragging: false
-        property bool pressedSelected: false
-
-        onPressed: function(event) {
-            row.owner.forceActiveFocus()
-            pressAt = Qt.point(event.x, event.y)
-            dragging = false
-            pressedSelected = row.selected
-            if (event.button === Qt.RightButton) {
-                backend.songs.pressForDrag(row.index)
-                return
-            }
-            // A plain press on a picked song waits: it may be the start of a
-            // drag of the whole pick.
-            if (event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier) || !row.selected)
-                backend.songs.click(row.index, event.modifiers)
-        }
-        onPositionChanged: function(event) {
-            if (!pressed || event.buttons !== Qt.LeftButton) return
-            var p = mapToItem(null, event.x, event.y)
-            if (!dragging && Math.abs(event.x - pressAt.x) + Math.abs(event.y - pressAt.y) > 6) {
-                dragging = true
-                backend.songs.pressForDrag(row.index)
-                row.owner.beginDrag(p.x, p.y, row.title, row.art, row.album)
-            }
-            if (dragging)
-                row.owner.moveDrag(p.x, p.y)
-        }
-        onReleased: function(event) {
-            if (dragging) {
-                dragging = false
-                row.owner.endDrag()
-                return
-            }
-            if (event.button === Qt.LeftButton && pressedSelected && !(event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier)))
-                backend.songs.click(row.index, 0)
-        }
-        onCanceled: if (dragging) { dragging = false; row.owner.endDrag() }
-        onClicked: function(event) {
-            if (event.button === Qt.RightButton)
-                row.owner.menuRequested(row, event.x, event.y)
-        }
+        owner: row.owner
+        song: row
+        index: row.index
+        selected: row.selected
+        title: row.title
+        art: row.art
+        album: row.album
     }
 }

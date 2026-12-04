@@ -23,7 +23,7 @@ Item {
     Rectangle {
         id: plate
         width: Math.min(text.implicitWidth + 40, 640)
-        height: 38
+        height: Style.px(38)
         radius: Style.radius(8)
         color: theme.raised
         border.color: theme.line

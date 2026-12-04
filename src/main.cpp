@@ -45,6 +45,15 @@ int main(int argc, char *argv[])
     app.installTranslator(&translator);
 
     Theme theme;
+    // What QML doesn't size itself (tooltips, the like) at the body size, which
+    // follows the desktop's text size as Style.qml's does.
+    auto followTextSize = [&app, &theme] {
+        QFont font = app.font();
+        font.setPixelSize(qRound(13 * theme.textScale()));
+        app.setFont(font);
+    };
+    followTextSize();
+    QObject::connect(&theme, &Theme::textScaleChanged, &app, followTextSize);
     PortalFilePicker picker;
     auto *art = new ArtProvider();
     Backend backend(&picker, art);

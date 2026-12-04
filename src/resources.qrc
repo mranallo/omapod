@@ -2,6 +2,8 @@
     <qresource prefix="/">
         <file>AlbumCover.qml</file>
         <file>AlbumGrid.qml</file>
+        <file>AlbumList.qml</file>
+        <file>AlbumPointer.qml</file>
         <file>ArcText.qml</file>
         <file>CapacityStrip.qml</file>
         <file>ClickWheel.qml</file>
@@ -17,16 +19,20 @@
         <file>IconButton.qml</file>
         <file>IpodGlyph.qml</file>
         <file>IpodRow.qml</file>
+        <file>LayoutToggle.qml</file>
         <file>Main.qml</file>
         <file>NavRow.qml</file>
         <file>PillButton.qml</file>
         <file>PlaylistMenu.qml</file>
         <file>SectionLabel.qml</file>
         <file>Sidebar.qml</file>
+        <file>SongGrid.qml</file>
         <file>SongMenu.qml</file>
+        <file>SongPointer.qml</file>
         <file>SongRow.qml</file>
         <file>SongSearch.qml</file>
         <file>SongTable.qml</file>
+        <file>SongTile.qml</file>
         <file>StatusCard.qml</file>
         <file>Style.qml</file>
         <file>ThemedMenu.qml</file>

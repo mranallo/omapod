@@ -8,8 +8,10 @@ Item {
     id: header
 
     property alias search: searchField
+    property bool grid: false
     signal renameRequested()
     signal searchLeft()
+    signal layoutPicked(bool grid)
 
     readonly property bool album: backend.view === "album"
     readonly property bool playlist: backend.view === "playlist"
@@ -42,7 +44,9 @@ Item {
         return parts.join("  ·  ")
     }
 
-    implicitHeight: album ? 132 : 76
+    implicitHeight: Style.px(album ? 132 : 76)
+    // Short of room, the title keeps it: the buttons go to their glyphs.
+    readonly property bool narrow: width < Style.px(album ? 980 : 860)
 
     RowLayout {
         anchors.fill: parent
@@ -50,8 +54,8 @@ Item {
 
         AlbumCover {
             visible: header.album
-            Layout.preferredWidth: 112
-            Layout.preferredHeight: 112
+            Layout.preferredWidth: Style.px(112)
+            Layout.preferredHeight: Style.px(112)
             Layout.alignment: Qt.AlignVCenter
             art: backend.viewArt
             title: backend.viewTitle
@@ -105,9 +109,15 @@ Item {
             }
         }
 
+        LayoutToggle {
+            Layout.alignment: Qt.AlignVCenter
+            grid: header.grid
+            onPicked: function(grid) { header.layoutPicked(grid) }
+        }
+
         SongSearch {
             id: searchField
-            Layout.preferredWidth: Math.min(260, header.width * 0.3)
+            Layout.preferredWidth: Math.min(Style.px(260), header.width * (header.narrow ? 0.24 : 0.3))
             Layout.alignment: Qt.AlignVCenter
             hint: qsTr("Search  /")
             text: backend.query
@@ -121,7 +131,7 @@ Item {
             PillButton {
                 primary: true
                 glyph: Style.iconPlus
-                text: qsTr("Add music")
+                text: header.narrow ? "" : qsTr("Add music")
                 tip: qsTr("Add songs to the iPod (Space)")
                 enabled: backend.writable
                 onClicked: backend.addMusic()
@@ -129,7 +139,6 @@ Item {
             PillButton {
                 glyph: Style.iconFolder
                 text: ""
-                implicitWidth: 36
                 tip: qsTr("Add a folder of music (Shift+A)")
                 enabled: backend.writable
                 onClicked: backend.addFolder()

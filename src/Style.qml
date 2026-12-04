@@ -6,16 +6,23 @@ import QtQuick
 QtObject {
     readonly property string font: theme.fontFamily
 
-    // A type scale like the Omarchy shell's, a notch larger for a window.
-    readonly property int caption: 10
-    readonly property int small: 11
-    readonly property int body: 13
-    readonly property int title: 15
-    readonly property int heading: 22
-    readonly property int display: 26
+    // How much larger than the default the desktop's text is set (Omarchy's
+    // text size, GNOME's text scaling), followed live.
+    readonly property real scale: theme.textScale
+    // A size laid out for the default text, at the desktop's text size.
+    function px(size) { return Math.round(size * scale) }
 
-    readonly property int sidebarWidth: 296
-    readonly property int rowHeight: 34
+    // A type scale like the Omarchy shell's, a notch larger for a window.
+    readonly property int caption: px(10)
+    readonly property int small: px(11)
+    readonly property int body: px(13)
+    readonly property int title: px(15)
+    readonly property int heading: px(22)
+    readonly property int display: px(26)
+
+    // What holds text grows with it.
+    readonly property int sidebarWidth: px(296)
+    readonly property int rowHeight: px(34)
     readonly property int gutter: 20
 
     // Corners follow Hyprland's rounding; small things cap it.
@@ -40,6 +47,8 @@ QtObject {
     readonly property string iconUsb: "\u{F0553}"
     readonly property string iconCopy: "\u{F018F}"
     readonly property string iconKeyboard: "\u{F030C}"
+    readonly property string iconGrid: "\u{F0570}"
+    readonly property string iconList: "\u{F0572}"
 
     // The colors for what fills an iPod, from the theme's own hues.
     function kindColor(kind) {

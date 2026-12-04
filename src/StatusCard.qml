@@ -41,9 +41,9 @@ Item {
                 IconButton {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
-                    implicitWidth: 22; implicitHeight: 22
+                    implicitWidth: Style.px(22); implicitHeight: Style.px(22)
                     glyph: Style.iconClose
-                    size: 13
+                    size: Style.px(13)
                     tip: qsTr("Stop adding (Esc)")
                     onClicked: backend.cancelAdding()
                 }
@@ -75,7 +75,7 @@ Item {
     Item {
         id: idle
         width: parent.width
-        implicitHeight: 34
+        implicitHeight: Style.px(34)
         opacity: backend.adding ? 0 : 1
         visible: opacity > 0
         Behavior on opacity { NumberAnimation { duration: 200 } }
@@ -90,7 +90,7 @@ Item {
             text: idle.failed ? Style.iconAlert : idle.pending ? "◌" : Style.iconCheck
             color: idle.failed ? theme.urgent : idle.pending ? theme.dim : theme.accent
             font.family: Style.font
-            font.pixelSize: 14
+            font.pixelSize: Style.px(14)
             RotationAnimation on rotation {
                 running: idle.pending && !idle.failed
                 from: 0; to: 360; duration: 1200; loops: Animation.Infinite
@@ -116,7 +116,7 @@ Item {
             id: eject
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            implicitHeight: 28
+            implicitHeight: Style.px(28)
             glyph: Style.iconEject
             text: qsTr("Eject")
             tip: qsTr("Eject the iPod (E)")
